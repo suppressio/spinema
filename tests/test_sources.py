@@ -56,7 +56,7 @@ from sources import (
     is_dvd,
     open_disc,
 )
-from tree import Tree
+from tree import ROOT_ID, Tree
 
 
 @pytest.fixture(autouse=True)
@@ -2180,6 +2180,56 @@ def test_bluray_lookup_roles_movie_audio_does_not_label_the_episodes(
         "00001": Role("MainMovie", "Film", None, None),
         "00002": Role("Episode", "Bonus", 1, 1)})
     assert [[v.label for v in s.variants()] for s in found][1] == [""]
+
+
+def test_bluray_lookup_roles_uniform_lang_label(monkeypatch: pytest.MonkeyPatch,
+                                                tmp_path: Path) -> None:
+    """#69/#191: the disc-wide language prefix (#80) applies to the episodes TheDiscDB
+    chooses exactly as it does to the offline split (test_bluray_all_on_uniform_lang_label):
+    one episode dubbed on its own still prefixes every episode, named with its online
+    title."""
+    ita_only = [Stream(0x1100, "ita", 0x81)]
+    ita_and_eng = [Stream(0x1100, "ita", 0x81), Stream(0x1101, "eng", 0x81)]
+    disc = MultiEpisodeBluray({
+        "00001": [Item("00010", 0, 45_000 * 1200, audio=ita_only)],
+        "00002": [Item("00020", 0, 45_000 * 1200, audio=ita_and_eng)],
+    }, name="Show - Blu-ray", volume_id="SHOW")
+    found = _roles_disc(monkeypatch, tmp_path, disc, {
+        "00001": Role("Episode", "Pilot", 1, 1),
+        "00002": Role("Episode", "Second", 1, 2)})
+    assert [s.name for s in found] == ["S01E01 - Show - Pilot", "S01E02 - Show - Second"]
+    assert [[v.label for v in s.variants()] for s in found] == [["ITA"], ["ITA", "ENG"]]
+
+
+def test_bluray_lookup_roles_light_and_label_through_library(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#69/#191: the files Library builds for a disc TheDiscDB catalogues keep their
+    language prefix (#80) and their Light/ copies, under the online names, exactly as
+    for an uncatalogued disc (test_library_both_light_and_removal)."""
+    ita_only = [Stream(0x1100, "ita", 0x81)]
+    ita_and_eng = [Stream(0x1100, "ita", 0x81), Stream(0x1101, "eng", 0x81)]
+    disc = MultiEpisodeBluray({
+        "00001": [Item("00010", 0, 45_000 * 1200, audio=ita_only)],
+        "00002": [Item("00020", 0, 45_000 * 1200, audio=ita_and_eng)],
+    }, name="Show - Blu-ray", volume_id="SHOW")
+    found = _roles_disc(monkeypatch, tmp_path, disc, {
+        "00001": Role("Episode", "Pilot", 1, 1),
+        "00002": Role("Episode", "Second", 1, 2)})
+
+    tree = Tree()
+    lib = Library(tree, "x264", str(tmp_path / "log"), "per-language", True, [])
+    for s in found:
+        lib.add(s)
+    paths = sorted(tree.path_of(e.inode) for e in tree.nodes.values() if e.inode != ROOT_ID)
+    for f in tree.files():
+        f.close()
+    assert paths == sorted([
+        "Blu-ray", "Blu-ray/Light",
+        "Blu-ray/ITA - S01E01 - Show - Pilot.ts", "Blu-ray/Light/ITA - S01E01 - Show - Pilot.ts",
+        "Blu-ray/ITA - S01E02 - Show - Second.ts",
+        "Blu-ray/ENG - S01E02 - Show - Second.ts",
+        "Blu-ray/Light/ITA - S01E02 - Show - Second.ts",
+        "Blu-ray/Light/ENG - S01E02 - Show - Second.ts"])
 
 
 class LabeledSeriesDvd(FakeDvd):
