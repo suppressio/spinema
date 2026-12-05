@@ -17,6 +17,7 @@ import ctypes.util
 import glob
 import logging
 import os
+import re
 import string
 import subprocess
 import sys
@@ -54,6 +55,12 @@ if sys.platform == "win32":
     kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
     kernel32.GetDriveTypeW.restype = wintypes.UINT
     kernel32.GetDriveTypeW.argtypes = (wintypes.LPCWSTR,)
+    kernel32.GetVolumeInformationW.restype = wintypes.BOOL
+    kernel32.GetVolumeInformationW.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD,
+                                                ctypes.POINTER(wintypes.DWORD),
+                                                ctypes.POINTER(wintypes.DWORD),
+                                                ctypes.POINTER(wintypes.DWORD),
+                                                wintypes.LPWSTR, wintypes.DWORD)
 else:
     kernel32 = None
 
@@ -139,6 +146,26 @@ def list_drives() -> list[str]:
         return sorted(f"{letter}:" for letter in string.ascii_uppercase
                       if k.GetDriveTypeW(f"{letter}:\\") == _DRIVE_CDROM)
     return sorted(glob.glob("/dev/sr*")) if LINUX else []
+
+
+_DRIVE_LETTER = re.compile(r"[A-Za-z]:[\\/]?")
+_MAX_PATH = 260
+
+
+def volume_label(device: str) -> str:
+    """The disc's volume label as the OS reports it, for when libbluray or
+    libdvdread give none: on Windows they read a drive letter ("E:") as a folder,
+    not through their own UDF reader, so the UDF volume id stays empty (#217).
+    Only for a drive letter: an image or a folder sits on another volume, whose
+    label is not the disc's. Elsewhere the libraries read it themselves: ""."""
+    if not WINDOWS or not _DRIVE_LETTER.fullmatch(device):
+        return ""
+    k = cast(ctypes.CDLL, kernel32)
+    buf = ctypes.create_unicode_buffer(_MAX_PATH + 1)
+    if not k.GetVolumeInformationW(f"{device[0]}:\\", buf, len(buf),
+                                   None, None, None, None, 0):
+        return ""
+    return buf.value
 
 
 _LIBRARY_VERSIONS: dict[str, tuple[int, ...]] = {

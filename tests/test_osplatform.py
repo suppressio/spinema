@@ -626,3 +626,51 @@ def test_multicast_bind_address(monkeypatch: pytest.MonkeyPatch, windows: bool,
     # bind a multicast address (WinError 10049, checked on Windows 11)
     monkeypatch.setattr(osplatform, "WINDOWS", windows)
     assert osplatform.multicast_bind_address("239.255.255.250") == expected
+
+
+def _fake_volume_information(label: str, ok: bool = True) -> SimpleNamespace:
+    roots: list[str] = []
+
+    def get_volume_information_w(root: str, buf: ctypes.Array[ctypes.c_wchar], size: int,
+                                 *_a: object) -> bool:
+        roots.append(root)
+        assert size == len(buf)
+        buf.value = label
+        return ok
+
+    return SimpleNamespace(GetVolumeInformationW=get_volume_information_w, roots=roots)
+
+
+@pytest.mark.parametrize("device", ["E:", "e:", "E:\\", "E:/"])
+def test_volume_label_on_windows_reads_the_drive_root(monkeypatch: pytest.MonkeyPatch,
+                                                      device: str) -> None:
+    # #217: libbluray reads "E:" as a folder and leaves udf_volume_id empty
+    fake = _fake_volume_information("PREDATOR_2_F4")
+    monkeypatch.setattr(osplatform, "WINDOWS", True)
+    monkeypatch.setattr(osplatform, "kernel32", fake)
+    assert osplatform.volume_label(device) == "PREDATOR_2_F4"
+    assert fake.roots == [f"{device[0]}:\\"]
+
+
+def test_volume_label_on_windows_failure_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(osplatform, "WINDOWS", True)
+    monkeypatch.setattr(osplatform, "kernel32", _fake_volume_information("junk", ok=False))
+    assert osplatform.volume_label("E:") == ""
+
+
+@pytest.mark.parametrize("path", [r"C:\discs\predator.iso", r"C:\discs\PREDATOR", "\\\\.\\E:"])
+def test_volume_label_on_windows_only_for_a_drive_letter(monkeypatch: pytest.MonkeyPatch,
+                                                         path: str) -> None:
+    # an image or a folder lives on another volume: its label is not the disc's
+    fake = _fake_volume_information("WINDOWS_C")
+    monkeypatch.setattr(osplatform, "WINDOWS", True)
+    monkeypatch.setattr(osplatform, "kernel32", fake)
+    assert osplatform.volume_label(path) == ""
+    assert fake.roots == []
+
+
+def test_volume_label_elsewhere_is_left_to_the_disc_libraries(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
+    monkeypatch.setattr(osplatform, "kernel32", None)
+    assert osplatform.volume_label("/dev/sr0") == ""

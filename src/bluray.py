@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from types import TracebackType
 from typing import TYPE_CHECKING, Self
 
-from osplatform import load_library
+from osplatform import load_library, volume_label
 
 if TYPE_CHECKING:
     from ctypes import _Pointer  # pyright: ignore[reportPrivateUsage]  # only in typeshed's ctypes
@@ -277,6 +277,7 @@ class DiscFile:
 
 class Disc:
     def __init__(self, path: str) -> None:
+        self._path = path
         with _capture_log() as log:
             self._bd: int | None = _libbluray().bd_open(path.encode(), None)
             if not self._bd:
@@ -303,7 +304,8 @@ class Disc:
         handled = (not d.aacs_detected or d.aacs_handled) and \
                   (not d.bdplus_detected or d.bdplus_handled)
         return DiscInfo(name=(d.disc_name or b"").decode("utf-8", "replace"),
-                        volume_id=(d.udf_volume_id or b"").decode("utf-8", "replace"),
+                        volume_id=(d.udf_volume_id or b"").decode("utf-8", "replace")
+                        or volume_label(self._path),
                         has_3d=bool(d.content_exist_3D),
                         decrypted=bool(not encrypted or handled),
                         aacs_error=d.aacs_error_code,
