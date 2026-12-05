@@ -89,3 +89,19 @@ def test_parses_in_windows_powershell() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_refuses_a_32_bit_powershell() -> None:
+    """No LocalAccounts module there, and its HKLM\\SOFTWARE is WOW6432Node (checked on the VM)."""
+    assert "-not [Environment]::Is64BitProcess" in TEXT
+
+
+def test_deny_list_is_always_an_array() -> None:
+    """An empty list returned bare reaches the caller as $null."""
+    assert TEXT.count("@(Get-DenyNetworkLogon)") == TEXT.count("Get-DenyNetworkLogon") - 1
+
+
+def test_secedit_files_in_a_new_random_folder() -> None:
+    """secedit /configure applies whatever a database it finds holds: no guessable names."""
+    assert "[IO.Path]::GetRandomFileName()" in TEXT
+    assert "$PID" not in TEXT
