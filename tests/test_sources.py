@@ -2204,20 +2204,23 @@ def test_bluray_lookup_roles_uniform_lang_label(monkeypatch: pytest.MonkeyPatch,
 def test_bluray_lookup_roles_light_and_label_through_library(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """#69/#191: the files Library builds for a disc TheDiscDB catalogues keep their
-    language prefix (#80) and their Light/ copies, under the online names, exactly as
-    for an uncatalogued disc (test_library_both_light_and_removal)."""
+    language prefix (#80), their subtitle variants' prefix (ITAsubENG) and their Light/
+    copies, under the online names, exactly as for an uncatalogued disc
+    (test_library_both_light_and_removal)."""
     ita_only = [Stream(0x1100, "ita", 0x81)]
     ita_and_eng = [Stream(0x1100, "ita", 0x81), Stream(0x1101, "eng", 0x81)]
     disc = MultiEpisodeBluray({
-        "00001": [Item("00010", 0, 45_000 * 1200, audio=ita_only)],
-        "00002": [Item("00020", 0, 45_000 * 1200, audio=ita_and_eng)],
+        "00001": [Item("00010", 0, 45_000 * 1200, audio=ita_only,
+                       pgs=[Stream(0x1200, "eng", 0x90)])],
+        "00002": [Item("00020", 0, 45_000 * 1200, audio=ita_and_eng,
+                       pgs=[Stream(0x1200, "eng", 0x90)])],
     }, name="Show - Blu-ray", volume_id="SHOW")
     found = _roles_disc(monkeypatch, tmp_path, disc, {
         "00001": Role("Episode", "Pilot", 1, 1),
         "00002": Role("Episode", "Second", 1, 2)})
 
     tree = Tree()
-    lib = Library(tree, "x264", str(tmp_path / "log"), "per-language", True, [])
+    lib = Library(tree, "x264", str(tmp_path / "log"), "per-language", True, ["eng"])
     for s in found:
         lib.add(s)
     paths = sorted(tree.path_of(e.inode) for e in tree.nodes.values() if e.inode != ROOT_ID)
@@ -2229,7 +2232,13 @@ def test_bluray_lookup_roles_light_and_label_through_library(
         "Blu-ray/ITA - S01E02 - Show - Second.ts",
         "Blu-ray/ENG - S01E02 - Show - Second.ts",
         "Blu-ray/Light/ITA - S01E02 - Show - Second.ts",
-        "Blu-ray/Light/ENG - S01E02 - Show - Second.ts"])
+        "Blu-ray/Light/ENG - S01E02 - Show - Second.ts",
+        "Blu-ray/ITAsubENG - S01E01 - Show - Pilot.ts",
+        "Blu-ray/ITAsubENG - S01E02 - Show - Second.ts",
+        "Blu-ray/ENGsubENG - S01E02 - Show - Second.ts",
+        "Blu-ray/Light/ITAsubENG - S01E01 - Show - Pilot.ts",
+        "Blu-ray/Light/ITAsubENG - S01E02 - Show - Second.ts",
+        "Blu-ray/Light/ENGsubENG - S01E02 - Show - Second.ts"])
 
 
 class LabeledSeriesDvd(FakeDvd):
