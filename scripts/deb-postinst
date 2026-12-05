@@ -34,7 +34,8 @@ fi
 # libdvdcss is not in the package (Debian does not ship it either): say how to
 # get it, as install.sh does. Before the Samba part, which may end the script.
 # libdvdcss hint: begin
-if ! ldconfig -p 2>/dev/null | grep -q 'libdvdcss\.so\.2'; then
+# the package is amd64: an i386 libdvdcss alone does not count
+if ! ldconfig -p 2>/dev/null | grep -q 'libdvdcss\.so\.2 (libc6,x86-64)'; then
     cat >&2 <<'HINT'
 spinema: encrypted DVDs (CSS) need libdvdcss, not installed by this package. On Debian/Ubuntu:
     sudo apt install libdvd-pkg && sudo dpkg-reconfigure libdvd-pkg   (Debian: "contrib")
