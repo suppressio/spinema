@@ -26,6 +26,11 @@ $ErrorActionPreference = 'Stop'
 trap { Write-Error $_ -ErrorAction Continue; exit 1 }
 # Windows PowerShell 5.1 has no $PSScriptRoot in parameter defaults.
 if (-not $ShareDir) { $ShareDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'share' }
+# A 32-bit PowerShell (started by a 32-bit installer) has no LocalAccounts module and
+# would keep its state under WOW6432Node, where the 64-bit shortcut never looks.
+if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+    throw 'Run this with the 64-bit PowerShell (%windir%\sysnative\WindowsPowerShell\v1.0\powershell.exe from a 32-bit process).'
+}
 
 $ShareName = 'Spinema'
 $UserName = 'spinema'
@@ -58,40 +63,50 @@ function Get-AccountName([string]$Sid) {
 }
 
 # "Deny access to this computer from the network" (SeDenyNetworkLogonRight), read and
-# written with secedit: the only built-in tool for user rights.
+# written with secedit: the only built-in tool for user rights. Its files go in a new
+# folder with a random name: secedit /configure applies whatever a database it finds
+# already holds, so a predictable name in a shared TEMP (SYSTEM's) could be planted.
+function New-WorkFolder {
+    $dir = Join-Path $env:TEMP ('spinema-' + [IO.Path]::GetRandomFileName())
+    New-Item -ItemType Directory -Path $dir | Out-Null
+    return $dir
+}
+
+# Always an array (callers wrap it in @()): an empty one would reach them as $null.
 function Get-DenyNetworkLogon {
-    $inf = Join-Path $env:TEMP "spinema-rights-$PID.inf"
+    $dir = New-WorkFolder
     try {
+        $inf = Join-Path $dir 'rights.inf'
         secedit /export /areas USER_RIGHTS /cfg $inf | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "secedit /export failed ($LASTEXITCODE)" }
         $line = Get-Content $inf | Where-Object { $_ -match '^SeDenyNetworkLogonRight\s*=' }
-        if (-not $line) { return @() }
-        return @(($line -replace '^SeDenyNetworkLogonRight\s*=\s*', '').Split(',') |
-            ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if (-not $line) { return }
+        ($line -replace '^SeDenyNetworkLogonRight\s*=\s*', '').Split(',') |
+            ForEach-Object { $_.Trim() } | Where-Object { $_ }
     } finally {
-        Remove-Item $inf -ErrorAction SilentlyContinue
+        Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
     }
 }
 
 function Set-DenyNetworkLogon([string[]]$Entries) {
-    $inf = Join-Path $env:TEMP "spinema-rights-$PID.inf"
-    $db = Join-Path $env:TEMP "spinema-rights-$PID.sdb"
-    $value = ($Entries -join ',')
-    Set-Content -Path $inf -Encoding Unicode -Value @(
-        '[Unicode]', 'Unicode=yes',
-        '[Version]', 'signature="$CHICAGO$"', 'Revision=1',
-        '[Privilege Rights]', "SeDenyNetworkLogonRight = $value")
+    $dir = New-WorkFolder
     try {
-        secedit /configure /db $db /cfg $inf /areas USER_RIGHTS /quiet | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "secedit /configure failed ($LASTEXITCODE)" }
+        $inf = Join-Path $dir 'rights.inf'
+        Set-Content -Path $inf -Encoding Unicode -Value @(
+            '[Unicode]', 'Unicode=yes',
+            '[Version]', 'signature="$CHICAGO$"', 'Revision=1',
+            '[Privilege Rights]', "SeDenyNetworkLogonRight = $($Entries -join ',')")
+        secedit /configure /db (Join-Path $dir 'rights.sdb') /cfg $inf /areas USER_RIGHTS /quiet | Out-Null
+        # 3: done with warnings (e.g. an entry naming an account that no longer exists).
+        if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3) { throw "secedit /configure failed ($LASTEXITCODE)" }
     } finally {
-        Remove-Item $inf, $db -ErrorAction SilentlyContinue
-        Remove-Item ($db -replace '\.sdb$', '.jfm') -ErrorAction SilentlyContinue
+        Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
     }
 }
 
+# Only the local Guest: by SID, by bare name, or as COMPUTER\name (never DOMAIN\Guest).
 function Test-IsGuestEntry([string]$Entry, $Guest) {
-    $Entry -eq "*$($Guest.SID.Value)" -or $Entry -eq $Guest.Name -or $Entry -like "*\$($Guest.Name)"
+    $Entry -eq "*$($Guest.SID.Value)" -or $Entry -eq $Guest.Name -or $Entry -eq "$env:COMPUTERNAME\$($Guest.Name)"
 }
 
 function Open-Guest {
@@ -100,7 +115,7 @@ function Open-Guest {
         Enable-LocalUser -SID $guest.SID
         Set-State 'GuestEnabledBySpinema' 1
     }
-    $deny = Get-DenyNetworkLogon
+    $deny = @(Get-DenyNetworkLogon)
     $kept = @($deny | Where-Object { -not (Test-IsGuestEntry $_ $guest) })
     if ($kept.Count -ne $deny.Count) {
         Set-DenyNetworkLogon $kept
@@ -111,9 +126,9 @@ function Open-Guest {
 function Close-Guest {
     $guest = Get-GuestAccount
     if ((Get-State 'GuestNetworkDenyRemovedBySpinema') -eq 1) {
-        $deny = Get-DenyNetworkLogon
+        $deny = @(Get-DenyNetworkLogon)
         if (-not ($deny | Where-Object { Test-IsGuestEntry $_ $guest })) {
-            Set-DenyNetworkLogon (@($deny) + "*$($guest.SID.Value)")
+            Set-DenyNetworkLogon ($deny + "*$($guest.SID.Value)")
         }
         Clear-State 'GuestNetworkDenyRemovedBySpinema'
     }
@@ -179,6 +194,8 @@ function Revoke-Read {
 }
 
 function Publish-Share([string]$Account) {
+    # Cleared first: if a step below fails, status says none rather than the old mode.
+    Clear-State 'ShareAccess'
     Remove-SmbShare -Name $ShareName -Force -ErrorAction SilentlyContinue
     Revoke-Read
     $grantee = if ($Account -eq $Everyone) { "*$Everyone" } else { $Account }
