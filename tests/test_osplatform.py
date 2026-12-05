@@ -312,6 +312,42 @@ def test_load_library_on_windows_without_the_folder_uses_the_system_lookup(
     assert loaded == ["libbluray-4.dll"]
 
 
+def test_load_library_on_windows_prefers_our_folder_over_path(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # #224: find_library searches PATH on Windows; another media app's bluray.dll
+    # there must not win over <Program Files>\Spinema\dll. The bare names resolve
+    # through add_dll_directory (and System32), never PATH: they go first
+    _, _, loaded = _windows_library_dir(monkeypatch, tmp_path, ["libbluray-4.dll"])
+
+    def on_path(name: str) -> str | None:
+        return "C:\\Other\\bluray.dll"
+
+    monkeypatch.setattr(osplatform.ctypes.util, "find_library", on_path)
+    osplatform.load_library("bluray", "install libbluray")
+    assert loaded == ["libbluray-4.dll"]
+
+
+def test_load_library_on_windows_falls_back_to_path_last(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # a developer's DLLs only on PATH, no install: still found, after every bare name
+    _, _, loaded = _windows_library_dir(monkeypatch, tmp_path, [])
+    monkeypatch.setenv("PROGRAMW6432", str(tmp_path / "elsewhere"))
+
+    def on_path(name: str) -> str | None:
+        return "C:\\Dev\\bluray.dll"
+
+    def cdll(name: str) -> ctypes.CDLL:
+        loaded.append(name)
+        if name != "C:\\Dev\\bluray.dll":
+            raise OSError("not found")
+        return LIB
+
+    monkeypatch.setattr(osplatform.ctypes.util, "find_library", on_path)
+    monkeypatch.setattr(osplatform.ctypes, "CDLL", cdll)
+    assert osplatform.load_library("bluray", "install libbluray") is LIB
+    assert loaded == [*osplatform._names("bluray"), "C:\\Dev\\bluray.dll"]
+
+
 def test_load_library_on_windows_a_broken_companion_says_which(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     # libaacs present but its libgcrypt missing: say so, not "the disc is encrypted" later
