@@ -1,0 +1,48 @@
+name: edge264 for Windows
+
+# Cross-compiles the edge264-mvc decoder for Windows (scripts/build-edge264-windows.sh,
+# #105) so that the script cannot break unnoticed and the Windows installer (#107)
+# has a reproducible artifact: edge264mvc.2.dll, edge264mvc_test.exe, the licence
+# and the pinned commit.
+on:
+  workflow_dispatch:
+  push:
+    branches: [next]
+    paths:
+      - scripts/build-edge264-windows.sh
+      - scripts/install.sh
+      - .github/workflows/edge264-windows.yml
+  pull_request:
+    paths:
+      - scripts/build-edge264-windows.sh
+      - scripts/install.sh
+      - .github/workflows/edge264-windows.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    # Debian's MinGW-w64 with POSIX threads, the toolchain the script documents
+    container:
+      image: debian:trixie
+    steps:
+      - name: Build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix make git ca-certificates file
+      - uses: actions/checkout@v7
+      - name: Build
+        run: bash scripts/build-edge264-windows.sh dist/windows
+      - name: Check the files are Windows x86-64 binaries
+        run: |
+          file dist/windows/edge264mvc.2.dll | grep -q 'PE32+ executable .*(DLL), x86-64'
+          file dist/windows/edge264mvc_test.exe | grep -q 'PE32+ executable .*(console), x86-64'
+          test -s dist/windows/LICENSE_BSD.txt
+          test -s dist/windows/edge264.commit
+      - uses: actions/upload-artifact@v7
+        with:
+          name: spinema-edge264-windows
+          path: dist/windows/
+          if-no-files-found: error
