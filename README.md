@@ -84,7 +84,7 @@ On Debian or Ubuntu, from the release package:
 ```console
 sudo apt install ./spinema_<version>_amd64.deb
 ```
-apt installs what the program needs (FFmpeg, libbluray, libaacs, libdvdread...); edge264 is inside the package. The keys and libdvdcss are yours: see [Decryption](#decryption-bring-your-own-keys).
+apt installs what the program needs (FFmpeg, libbluray, libaacs, libdvdread...); edge264 is inside the package. The keys and libdvdcss are yours: see [Decryption](#decryption-bring-your-own-keys); when libdvdcss is missing, the install says how to get it.
 - [ ] Add your user to the package's group so you can read the mounted files; log out and back in for the change to take effect:
 ```console
 sudo adduser "$USER" spinema
