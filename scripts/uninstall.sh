@@ -22,7 +22,17 @@ if grep -qF -e "$MARK_BEGIN" -e "$OLD_BEGIN" /etc/samba/smb.conf; then
     sudo systemctl restart smbd 2>/dev/null || sudo service smbd restart
     echo "Samba share [Spinema] removed"
 fi
-sudo rm -rf /opt/spinema /usr/local/bin/spinema /opt/bluray3d-xr /usr/local/bin/bluray3d-xr
+# a folder a .deb installed belongs to dpkg: removing it here would leave the
+# package listed with its files gone (#190), so apt removes it instead
+remove=(/usr/local/bin/spinema /usr/local/bin/bluray3d-xr)
+for name in spinema bluray3d-xr; do
+    if owner=$(dpkg -S "/opt/$name" 2>/dev/null | cut -d: -f1); then
+        echo "/opt/$name belongs to the $owner package: remove it with  sudo apt remove $owner"
+    else
+        remove+=("/opt/$name")
+    fi
+done
+sudo rm -rf "${remove[@]}"
 sudo rmdir "$BASE/Disks" "$BASE" /srv/bd3d 2>/dev/null || true
 echo "Removed. Packages left installed: ffmpeg fuse3 samba libbluray libaacs0 libbdplus0 libdvdread"
 echo "(remove them with apt if nothing else needs them)"

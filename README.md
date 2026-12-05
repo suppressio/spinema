@@ -195,7 +195,7 @@ If the PC already runs Samba, the container cannot take port 445. Players on pho
 
 **Uninstalling**:
 - release package: `sudo apt remove spinema` removes the share and `/srv/spinema`; `sudo apt purge spinema` also removes the `spinema` group. The `user_allow_other` line stays in `/etc/fuse.conf`.
-- native: `./scripts/uninstall.sh`. It unmounts `/srv/spinema/Disks` and removes it with `/srv/spinema`, removes the `[Spinema]` share from `smb.conf` (only the block it added: your own shares stay), `/opt/spinema` and the `spinema` command. The apt packages (FFmpeg, Samba, libbluray...) and the `user_allow_other` line in `/etc/fuse.conf` stay, since other software may use them: remove them with apt if nothing needs them.
+- native: `./scripts/uninstall.sh`. It unmounts `/srv/spinema/Disks` and removes it with `/srv/spinema`, removes the `[Spinema]` share from `smb.conf` (only the block it added: your own shares stay), `/opt/spinema` and the `spinema` command; if `/opt/spinema` came from the `.deb`, it leaves it to `sudo apt remove spinema`. The apt packages (FFmpeg, Samba, libbluray...) and the `user_allow_other` line in `/etc/fuse.conf` stay, since other software may use them: remove them with apt if nothing needs them.
 - Docker: `docker compose down --rmi all` stops the container and deletes its image.
 
 Then delete the project folder.
