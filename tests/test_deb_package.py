@@ -5,6 +5,7 @@ The built package itself is installed and checked by scripts/deb-install-test.sh
 import ast
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -71,7 +72,7 @@ def _dvdcss_hint(tmp_path: Path, ldconfig_lists: str) -> str:
     """Runs postinst's libdvdcss hint with a stand-in ldconfig."""
     postinst = (ROOT / "scripts" / "deb-postinst").read_text(encoding="utf-8")
     block = postinst.split("# libdvdcss hint: begin", 1)[1].split("# libdvdcss hint: end", 1)[0]
-    (tmp_path / "ldconfig").write_text(f"#!/bin/sh\nprintf '%s\\n' '{ldconfig_lists}'\n")
+    (tmp_path / "ldconfig").write_text(f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(ldconfig_lists)}\n")
     (tmp_path / "ldconfig").chmod(0o755)
     env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}
     shell = shutil.which("sh")
@@ -79,6 +80,17 @@ def _dvdcss_hint(tmp_path: Path, ldconfig_lists: str) -> str:
     run = subprocess.run([shell, "-ec", block], env=env, capture_output=True, text=True,
                          check=True)
     return run.stdout + run.stderr
+
+
+def test_the_hint_runs_before_the_samba_part_can_end_postinst() -> None:
+    postinst = (ROOT / "scripts" / "deb-postinst").read_text(encoding="utf-8")
+    assert postinst.index("# libdvdcss hint: begin") < postinst.index("command -v smbd")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sh")
+def test_postinst_still_tells_when_only_an_i386_libdvdcss_is_there(tmp_path: Path) -> None:
+    out = _dvdcss_hint(tmp_path, "libdvdcss.so.2 (libc6) => /usr/lib/i386-linux-gnu/libdvdcss.so.2")
+    assert "libdvd-pkg" in out
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX sh")
