@@ -207,6 +207,8 @@ def test_load_library_prefers_the_system_lookup(monkeypatch: pytest.MonkeyPatch)
         tried.append(name)
         return LIB
 
+    # Linux and macOS: on Windows the bare names go first (#224)
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
     monkeypatch.setattr(osplatform.ctypes.util, "find_library", found)
     monkeypatch.setattr(osplatform.ctypes, "CDLL", cdll)
     assert osplatform.load_library("bluray", "apt install libbluray2") is LIB
