@@ -3,9 +3,14 @@ the package installs src/*.py as they are, so every import must be the
 standard library, another src/ module or a package the control file names.
 The built package itself is installed and checked by scripts/deb-install-test.sh."""
 import ast
+import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
@@ -53,3 +58,37 @@ def test_vendored_mfusepy_keeps_its_license() -> None:
     head = (SRC / "mfusepy.py").read_text(encoding="utf-8")[:1000]
     assert "Copyright (c) 2008 Giorgos Verigakis" in head
     assert "Permission to use, copy, modify, and distribute this software" in head
+
+
+def test_suggests_libdvd_pkg() -> None:
+    """libdvdcss stays out of the package (#237): Debian's libdvd-pkg builds it
+    on the user's machine, as the README and install.sh say."""
+    assert _control_field("Suggests") == ["libdvd-pkg"]
+    assert not [p for p in _control_field("Depends") if "dvdcss" in p]
+
+
+def _dvdcss_hint(tmp_path: Path, ldconfig_lists: str) -> str:
+    """Runs postinst's libdvdcss hint with a stand-in ldconfig."""
+    postinst = (ROOT / "scripts" / "deb-postinst").read_text(encoding="utf-8")
+    block = postinst.split("# libdvdcss hint: begin", 1)[1].split("# libdvdcss hint: end", 1)[0]
+    (tmp_path / "ldconfig").write_text(f"#!/bin/sh\nprintf '%s\\n' '{ldconfig_lists}'\n")
+    (tmp_path / "ldconfig").chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    shell = shutil.which("sh")
+    assert shell is not None
+    run = subprocess.run([shell, "-ec", block], env=env, capture_output=True, text=True,
+                         check=True)
+    return run.stdout + run.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sh")
+def test_postinst_tells_how_to_get_libdvdcss_when_missing(tmp_path: Path) -> None:
+    out = _dvdcss_hint(tmp_path, "libdvdread.so.8 (libc6,x86-64) => /usr/lib/libdvdread.so.8")
+    assert "sudo apt install libdvd-pkg && sudo dpkg-reconfigure libdvd-pkg" in out
+    assert "contrib" in out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sh")
+def test_postinst_says_nothing_when_libdvdcss_is_there(tmp_path: Path) -> None:
+    out = _dvdcss_hint(tmp_path, "libdvdcss.so.2 (libc6,x86-64) => /usr/lib/libdvdcss.so.2")
+    assert out == ""

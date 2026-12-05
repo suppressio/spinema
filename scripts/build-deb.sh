@@ -72,6 +72,7 @@ Architecture: amd64
 Maintainer: Suppressio <suppressio@users.noreply.github.com>
 Depends: libc6, python3 (>= 3.12), ffmpeg, libbluray4 | libbluray2, libaacs0, libbdplus0, libdvdread8t64 | libdvdread8
 Recommends: fuse3, samba
+Suggests: libdvd-pkg
 Replaces: bluray3d-xr
 Conflicts: bluray3d-xr
 Description: Stream Blu-ray and DVD movies over the home network, including 3D

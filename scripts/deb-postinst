@@ -31,6 +31,17 @@ if [ -f /etc/fuse.conf ] && ! grep -qxF user_allow_other /etc/fuse.conf; then
     printf '%s\n' user_allow_other >> /etc/fuse.conf
 fi
 
+# libdvdcss is not in the package (Debian does not ship it either): say how to
+# get it, as install.sh does. Before the Samba part, which may end the script.
+# libdvdcss hint: begin
+if ! ldconfig -p 2>/dev/null | grep -q 'libdvdcss\.so\.2'; then
+    cat >&2 <<'HINT'
+spinema: encrypted DVDs (CSS) need libdvdcss, not installed by this package. On Debian/Ubuntu:
+    sudo apt install libdvd-pkg && sudo dpkg-reconfigure libdvd-pkg   (Debian: "contrib")
+HINT
+fi
+# libdvdcss hint: end
+
 # the Samba server, not only smb.conf: samba-common (pulled in by desktops)
 # writes smb.conf without smbd or testparm
 command -v smbd >/dev/null || exit 0
