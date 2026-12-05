@@ -278,10 +278,16 @@ def _prepare_library_dir(name: str) -> None:
 def load_library(name: str, advice: str) -> ctypes.CDLL:
     """Load a shared library by its common name ("bluray", "dvdread"): the
     system's own lookup first, then the version suffixes Debian/Ubuntu ship.
-    On Windows our DLL folder is prepared first (_prepare_library_dir)."""
+    On Windows our DLL folder is prepared first (_prepare_library_dir) and the
+    bare names go first: Windows resolves them in that folder and System32, never
+    PATH, while find_library searches PATH and could hand back another
+    application's DLL (#224); it stays last, for DLLs only on PATH."""
     if WINDOWS:
         _prepare_library_dir(name)
-    for candidate in filter(None, [ctypes.util.find_library(name), *_names(name)]):
+        candidates = [*_names(name), ctypes.util.find_library(name)]
+    else:
+        candidates = [ctypes.util.find_library(name), *_names(name)]
+    for candidate in filter(None, candidates):
         try:
             return ctypes.CDLL(candidate)
         except OSError:
