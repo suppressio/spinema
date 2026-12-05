@@ -231,3 +231,47 @@ def test_disc_restores_libbluray_log_when_the_open_fails(
     with pytest.raises(OSError, match="cannot open Blu-ray"):
         bluray.Disc("/dev/sr0")
     assert Lib.handler is None and Lib.mask == 0x840
+
+
+@pytest.mark.parametrize(("udf", "expected", "asked"),
+                         [(None, "PREDATOR_2_F4", ["E:"]),
+                          (b"TRON_LEGACY_3D", "TRON_LEGACY_3D", [])])
+def test_disc_volume_id_falls_back_to_the_os_label(
+        monkeypatch: pytest.MonkeyPatch, udf: bytes | None, expected: str,
+        asked: list[str]) -> None:
+    # #217: on Windows libbluray opens "E:" as a folder and gives no UDF volume id
+    class Info:
+        bdplus_detected = False
+        aacs_detected = False
+        aacs_handled = False
+        aacs_error_code = 0
+        disc_name = None
+        udf_volume_id = udf
+        content_exist_3D = False  # noqa: N815  libbluray's field name
+
+    class Ptr:
+        contents = Info()
+
+    class Lib(LogLib):
+        def bd_open(self, path: bytes, key: None) -> int:
+            return 1
+
+        def bd_get_disc_info(self, bd: int) -> Ptr:
+            return Ptr()
+
+        def bd_close(self, bd: int) -> None:
+            pass
+
+    calls: list[str] = []
+
+    def volume_label(device: str) -> str:
+        calls.append(device)
+        return "PREDATOR_2_F4"
+
+    monkeypatch.setattr(bluray, "_libbluray", Lib)
+    monkeypatch.setattr(bluray, "volume_label", volume_label)
+    Lib.mask, Lib.handler = 0xFFFFFFFF, None
+    disc = bluray.Disc("E:")
+    assert disc.info().volume_id == expected
+    assert calls == asked
+    disc.close()
