@@ -142,3 +142,45 @@ def test_windows_edge264_build_is_portable_and_self_contained() -> None:
     assert "CFLAGS=-march=x86-64 VARIANTS=x86-64-v2,x86-64-v3,logs" in windows  # as the .deb
     for name in ("edge264mvc.2.dll", "edge264mvc_test.exe", "edge264.commit", "LICENSE_BSD.txt"):
         assert name in windows
+
+
+def _run_uninstaller(tmp_path: Path, owned: str) -> tuple[str, str]:
+    """uninstall.sh with sudo, dpkg and the mount tools replaced by stubs: sudo
+    only records what it was asked to run; dpkg -S owns the paths in `owned`."""
+    bash = shutil.which("bash")
+    if bash is None or sys.platform == "win32":
+        pytest.skip("needs a POSIX bash")
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    log = tmp_path / "sudo.log"
+    for name, body in {
+        "sudo": f'echo "$*" >> "{log}"',
+        # dpkg -S prints "package: path"; here the package is named after the folder
+        "dpkg": 'for p in $OWNED; do [ "$2" = "$p" ] && { echo "${p#/opt/}: $p"; exit 0; }; '
+                "done; exit 1",
+        "mountpoint": "exit 1",
+        "grep": "exit 1",          # no Spinema block in smb.conf
+    }.items():
+        stub = stubs / name
+        stub.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        stub.chmod(0o755)
+    env = {**os.environ, "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}", "OWNED": owned}
+    result = subprocess.run([bash, str(ROOT / "scripts/uninstall.sh")], env=env,
+                            capture_output=True, text=True, check=True)
+    return result.stdout, log.read_text(encoding="utf-8")
+
+
+def test_uninstaller_leaves_a_folder_the_deb_owns(tmp_path: Path) -> None:
+    # #190: rm -rf under dpkg's feet left the package listed with its files gone
+    out, sudo = _run_uninstaller(tmp_path, "/opt/spinema")
+    removed = next(line for line in sudo.splitlines() if line.startswith("rm "))
+    assert "/opt/spinema " not in f"{removed} "
+    assert "/opt/bluray3d-xr" in removed
+    assert "sudo apt remove spinema" in out
+
+
+def test_uninstaller_removes_a_script_install(tmp_path: Path) -> None:
+    out, sudo = _run_uninstaller(tmp_path, "")
+    removed = next(line for line in sudo.splitlines() if line.startswith("rm "))
+    assert "/opt/spinema " in f"{removed} " and "/opt/bluray3d-xr" in removed
+    assert "apt remove" not in out
