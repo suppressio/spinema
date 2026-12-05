@@ -224,6 +224,8 @@ scripts/build-edge264-windows.sh            # dist/windows/: edge264mvc_test.exe
 
 The two files go side by side and need nothing else: MinGW's runtime and winpthreads are linked in statically, they only import `KERNEL32.dll` and `msvcrt.dll`. edge264's BSD licence (`LICENSE_BSD.txt`) must ship with them. The build is portable like the `.deb`'s (baseline x86-64, faster variants picked at run time).
 
+GitHub runs the same script in `debian:trixie` (`.github/workflows/edge264-windows.yml`) on every pull request that changes it or the commit pinned in `install.sh`, checks that the files are Windows x86-64 binaries and keeps them as the `spinema-edge264-windows` artifact, which the Windows installer (#107) takes; it can also be started by hand from the Actions tab.
+
 To check a build, decode the same input on Linux and on Windows and compare the frames: `edge264mvc_test - -O < input.264` on both, then an MD5 per Y4M frame. The input is what `disc_reader.py` writes for a 3D title (see *Taking a pipeline apart*). Checked for #105 on a Windows 11 VM with 2 cores: every frame identical to Linux (1243 frames of a 3D Blu-ray), about 4.3× real time (Linux on 2 cores of the host: about 6×).
 
 ---
