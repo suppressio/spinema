@@ -228,6 +228,28 @@ GitHub runs the same script in `debian:trixie` (`.github/workflows/edge264-windo
 
 To check a build, decode the same input on Linux and on Windows and compare the frames: `edge264mvc_test - -O < input.264` on both, then an MD5 per Y4M frame. The input is what `disc_reader.py` writes for a 3D title (see *Taking a pipeline apart*). Checked for #105 on a Windows 11 VM with 2 cores: every frame identical to Linux (1243 frames of a 3D Blu-ray), about 4.3× real time (Linux on 2 cores of the host: about 6×).
 
+## Windows: the installer's files
+
+`scripts/build-windows-files.sh` assembles, on Linux, the folder the Windows installer (#107) puts in `C:\Program Files\Spinema`. Every download is pinned with its sha256:
+
+| Folder | What | From |
+|---|---|---|
+| `python\` | Python embeddable package; its `._pth` adds `..\src` (Spinema needs only the standard library) | python.org |
+| `src\`, `loaders\` | the program, with a `version` file | this repository |
+| `dll\` | libbluray, libaacs, libbdplus and only the DLLs they import; `libaacs.dll` and `libbdplus.dll` copies, the names libbluray loads (#223) | MSYS2 ucrt64 packages listed in `scripts/windows/msys2-packages.txt` |
+| `dll\` | `libdvdread-8.dll`, built **without** a link to libdvdcss: it loads `libdvdcss-2.dll` at run time when the user has it, as Debian's does. MSYS2's links it, and without libdvdcss no DVD would work | `scripts/build-libdvdread-windows.sh` (VideoLAN source) |
+| `bin\` | `ffmpeg.exe`, `ffprobe.exe` (static GPL build); edge264 | BtbN's month-end build (kept by BtbN, the daily ones go after two weeks); `scripts/build-edge264-windows.sh` or `EDGE264_DIR` |
+| `licenses\` | the licence of everything above | each source |
+
+libdvdcss and the AACS keys are not shipped, the same line as the `.deb`: the user gets them. At the end `scripts/windows/pe_imports.py` reads the import table of every `.exe`, `.dll` and `.pyd` and fails if one imports a DLL that is neither shipped next to it nor part of Windows; `--closure` is how the DLLs of `dll\` are picked.
+
+```bash
+sudo apt install gcc-mingw-w64-x86-64-win32 gcc-mingw-w64-x86-64-posix make git meson ninja-build curl xz-utils zstd unzip
+scripts/build-windows-files.sh              # dist/windows/Spinema/, downloads kept in ~/.cache/spinema-windows
+```
+
+GitHub runs it in `debian:trixie` (`.github/workflows/windows-files.yml`) on every pull request that touches it, and keeps the tree as the `spinema-windows-files` artifact. Checked for #231 on the Windows 11 VM: with that tree in `C:\Program Files\Spinema` and no other setup, `--dump-structure` on Predator 2 (AACS + BD+) worked and read the volume label.
+
 ---
 
 ## Releases

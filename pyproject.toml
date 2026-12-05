@@ -7,7 +7,7 @@ license = "MIT"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src", "tests"]
+pythonpath = ["src", "tests", "scripts/windows"]
 # the integration tests need a disc in the drive (or a movie file): see tests/integration
 addopts = "-m 'not integration' --strict-markers"
 markers = ["integration: needs a real disc, drive or movie file (run with -m integration)"]
@@ -15,7 +15,7 @@ markers = ["integration: needs a real disc, drive or movie file (run with -m int
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = ["src", "tests"]
+src = ["src", "tests", "scripts/windows"]
 # vendored as published (fuse_fs.py says why): not ours to restyle
 extend-exclude = ["src/mfusepy.py"]
 
@@ -43,14 +43,14 @@ max-statements = 60
 max-returns = 6
 
 [tool.pyright]
-include = ["src", "tests"]
+include = ["src", "tests", "scripts/windows"]
 exclude = ["src/mfusepy.py"]
-extraPaths = ["src", "tests"]
+extraPaths = ["src", "tests", "scripts/windows"]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
 
 [[tool.pyright.executionEnvironments]]
 # the tests exercise private helpers on purpose
 root = "tests"
-extraPaths = ["src", "tests"]
+extraPaths = ["src", "tests", "scripts/windows"]
 reportPrivateUsage = false
