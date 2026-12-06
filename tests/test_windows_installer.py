@@ -269,3 +269,9 @@ def test_uninstall_leaves_the_pc_settings_unless_asked() -> None:
     assert remove < changes < restore
     ask = UNINSTALL_SECTION[changes:restore]
     assert "MB_YESNO|MB_DEFBUTTON2" in ask and "/SD IDNO" in ask
+
+
+def test_guest_is_never_preselected() -> None:
+    """Guest changes the whole PC: chosen on purpose only (seen on the VM: a PC set up
+    as guest before got it preselected)."""
+    assert "${NSD_Check} $hRadioGuest" not in PAGE
