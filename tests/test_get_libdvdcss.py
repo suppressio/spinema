@@ -136,7 +136,7 @@ def test_yes_downloads_without_prompting(
     assert _files(tmp_path) == INSTALLED
     # said before downloading: what it does, and whose responsibility the laws are
     out = capsys.readouterr().out
-    assert "repo.msys2.org" in out and "responsibility" in out
+    assert getter.PACKAGE in out and "responsibility" in out
 
 
 def test_asks_first_and_downloads_nothing_on_n(
@@ -148,7 +148,7 @@ def test_asks_first_and_downloads_nothing_on_n(
     assert getter.main(["--target", str(target)]) == 0
     out = capsys.readouterr().out
     assert prompts == [PROMPT]
-    assert "repo.msys2.org" in out        # said first what it would do
+    assert getter.PACKAGE in out          # said first what it would do
     assert "Not downloaded" in out
     assert _files(tmp_path) == []
 
