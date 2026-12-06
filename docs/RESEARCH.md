@@ -687,10 +687,20 @@ Windows serves the virtual files the Linux way, with WinFsp in place of libfuse3
 - **Firewall.** A process listening on `127.0.0.1` gets no Windows Firewall prompt. The control, the same process on `0.0.0.0`, gets the prompt at once. Checked with `python.exe`; ffmpeg is expected to behave the same (inferred). The DLNA server listens on the LAN, so it will get the prompt: the installer adds the rule. Cancelling the prompt silently creates a **Block** rule (seen in the check).
 - **The virus scan reads the file when it is opened.** Microsoft Defender scans every open of a file on the WinFsp volume (`RealTimeScan`, reason `OnOpen`, process `System (4)`), also over SMB, and the client's open waits for the scan. The scan reads the file start, then its end. Checked on the VM ([#212](https://github.com/suppressio/spinema/issues/212)) with `New-MpPerformanceRecording` and `Get-MpPerformanceReport`, while `smbclient` only opened a file: the scan took 3.9 s, as long as the open. The result is not cached, every open is scanned again; once the file start is in Spinema's cache the scan takes a few ms. So the first open waits for the movie at 0:00:00: on a machine slower than real time `smbclient` gave up after 20 s ([#208](https://github.com/suppressio/spinema/issues/208)). Under SMB the scan and the player both read as `System (4)`, so Spinema cannot tell them apart: the loading animation now answers every read of the file start that is not cached yet. A Defender exclusion would fix Defender only, and needs an admin. Samba on Linux has no on-access scan in front of it (inferred).
 
+### Update (2026-12-06): the installer
+
+Checked on the same Windows 11 VM while building the installer ([#232](https://github.com/suppressio/spinema/issues/232)), with the PC's optical drive passed through.
+
+- **Firewall rules by program, not only by port.** An Allow rule for TCP 8201 alone did not stop the prompt when Spinema's DLNA server started: Windows asks per program. The prompt left unanswered created two *Block* rules named *Python* (TCP and UDP), and DLNA was unreachable, since a Block rule wins over any Allow rule. Rules bound to `python\python.exe` for TCP 8201 and UDP 1900 (SSDP), added before the first start: no prompt, DLNA reachable.
+- **A share does not open the firewall.** `New-SmbShare` creates the share but leaves the *File and Printer Sharing* rule group (`@FirewallAPI.dll,-28502`) as it was.
+- **File sharing for one profile.** `HNetCfg.FwPolicy2.EnableRuleGroup(2, '@FirewallAPI.dll,-28502', $true)` turns the group on for private networks only (profile bit 2); Windows splits rules that covered several profiles so that the public profile stays off. `IsRuleGroupEnabled(2, ...)` reads the same.
+- **The firewall profile in PowerShell 5.1.** `Get-NetFirewallRule`'s `Profile` is a CIM enum: `$_.Profile -band 2` throws an invalid cast. Its text (`Private`, `Any`, `Domain, Private`...) can be matched instead.
+- **libdvdcss next to `python.exe`.** libdvdread loads `libdvdcss-2.dll` with `LoadLibraryExA` and no flags, so Windows' standard search order applies, which starts from the folder of the executable: `python\`. A CSS DVD read by the normal user with MSYS2's DLL there.
+
 ### Gaps
 
 - ffmpeg itself on Windows: the loopback listener was checked with Python, not ffmpeg.
-- No real optical drive, disc or glasses in the VM: drive detection and the libraries are [#104](https://github.com/suppressio/spinema/issues/104), edge264 is [#105](https://github.com/suppressio/spinema/issues/105), playback on the glasses is [#106](https://github.com/suppressio/spinema/issues/106).
+- No 3D disc has been played on Windows yet: the drive passed through to the VM read 2D Blu-rays and a DVD (see the update above). Drive detection and the libraries were [#104](https://github.com/suppressio/spinema/issues/104), edge264 [#105](https://github.com/suppressio/spinema/issues/105), serving the files [#106](https://github.com/suppressio/spinema/issues/106).
 - Why the mount folder itself cannot be shared ("file in use") is not known. The likely reason is the handle WinFsp keeps on the junction; it does not matter with a shared parent folder.
 
 ### Sources

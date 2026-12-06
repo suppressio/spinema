@@ -106,6 +106,7 @@ La condivisione Samba `[Spinema]` è in sola lettura e si apre senza password (o
 - Installazione nativa o `.deb`: `sudo spinema-share password` chiede la password (rilancialo per cambiarla), `sudo spinema-share guest` torna indietro, `sudo spinema-share status` dice la modalità attuale. `scripts/install.sh --share-access password` lo fa già all'installazione; `update.sh`, un nuovo `.deb` e `dpkg-reconfigure` mantengono modalità e password.
 - Docker: `SMB_ACCESS=password` e `SMB_PASSWORD=...` in `.env` (chi può lanciare `docker inspect` può leggerla).
 - La modalità password aggiunge un utente di sistema `spinema` senza shell di login e un utente Samba con lo stesso nome; la modalità ospite toglie l'utente Samba.
+- Windows: la scelta si fa nella pagina *Network share* dell'installer e cambia la condivisione di tutto il PC, non solo quella di Spinema; vedi [WINDOWS.it.md](WINDOWS.it.md).
 
 ## Lingue audio
 
