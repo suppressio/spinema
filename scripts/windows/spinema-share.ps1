@@ -1,22 +1,33 @@
-# How other machines open the Spinema share (#234, #236). Run elevated.
+# How other machines open the Spinema share (#234, #236, #232). Run elevated.
 #
-#   spinema-share.ps1 guest      no password: the Guest account is enabled (machine-wide)
-#   spinema-share.ps1 password   local user "spinema" with a password asked here
-#                                (or one line on standard input, for the installer)
-#   spinema-share.ps1 remove     the share, the user and Spinema's machine changes go away
-#   spinema-share.ps1 status     prints the current mode
+#   spinema-share.ps1 keep       follow this PC's sharing as it is: the share is read by
+#                                Everyone, so by a guest if the PC allows guests, else by
+#                                any account of this PC; no setting of the PC changes
+#   spinema-share.ps1 guest      the whole PC to guest access: the Guest account on (what
+#                                Windows calls password protected sharing off)
+#   spinema-share.ps1 password   the whole PC to password protected sharing (Guest off),
+#                                and the share for the local user "spinema", with a
+#                                password asked here (or one line on standard input)
+#   spinema-share.ps1 remove     the share and the user "spinema" go; the PC's settings stay
+#   spinema-share.ps1 restore    the PC's settings back as before Spinema changed them
+#   spinema-share.ps1 status     what is set now, for a person
+#   spinema-share.ps1 probe      the same for the installer: "<guest|password> <on|off> <mode|none>"
+#   spinema-share.ps1 changes    what Spinema changed on the PC, one line (empty: nothing)
+#
+# guest and password also turn on Windows' file sharing for private networks. Spinema
+# records the value each PC setting had before its first change (Guest enabled, Guest's
+# "Deny access to this computer from the network" entry, file sharing) under
+# HKLM\SOFTWARE\Spinema: restore puts them back; the uninstaller asks first.
 #
 # Spinema itself runs as the normal user and never touches the share. The installer
 # calls this script; the Start menu shortcut "Spinema - share" runs it again later.
 #
 # Guest access needs the Guest account enabled (#230: an anonymous null session never
-# reaches a share). Spinema records what it changed on the machine (Guest enabled,
-# Guest removed from "Deny access to this computer from the network") under
-# HKLM\SOFTWARE\Spinema, and undoes only that when switching to password or on remove.
+# reaches a share).
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('guest', 'password', 'remove', 'status')]
+    [ValidateSet('keep', 'guest', 'password', 'remove', 'restore', 'status', 'probe', 'changes')]
     [string]$Mode,
     # The shared folder; default <install dir>\share, this script being in <install dir>\tools.
     [string]$ShareDir
@@ -36,6 +47,9 @@ $ShareName = 'Spinema'
 $UserName = 'spinema'
 $StateKey = 'HKLM:\SOFTWARE\Spinema'
 $Everyone = 'S-1-1-0'
+# Windows' "File and Printer Sharing" firewall rule group, by its resource name (the
+# display name is localized)
+$FileSharingGroup = '@FirewallAPI.dll,-28502'
 $HiddenUsers = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
 
 function Get-State([string]$Name) {
@@ -109,33 +123,92 @@ function Test-IsGuestEntry([string]$Entry, $Guest) {
     $Entry -eq "*$($Guest.SID.Value)" -or $Entry -eq $Guest.Name -or $Entry -eq "$env:COMPUTERNAME\$($Guest.Name)"
 }
 
-function Open-Guest {
+# The value a PC setting had before Spinema's first change to it: kept, never overwritten.
+function Save-Original([string]$Name, [int]$Value) {
+    if ($null -eq (Get-State $Name)) { Set-State $Name $Value }
+}
+
+function Test-GuestDenied($Guest) {
+    [bool](@(Get-DenyNetworkLogon) | Where-Object { Test-IsGuestEntry $_ $Guest })
+}
+
+# "guest" when a guest can log on from the network (Windows: password protected sharing
+# off), else "password".
+function Get-PcMode {
     $guest = Get-GuestAccount
-    if (-not $guest.Enabled) {
-        Enable-LocalUser -SID $guest.SID
-        Set-State 'GuestEnabledBySpinema' 1
-    }
-    $deny = @(Get-DenyNetworkLogon)
-    $kept = @($deny | Where-Object { -not (Test-IsGuestEntry $_ $guest) })
-    if ($kept.Count -ne $deny.Count) {
-        Set-DenyNetworkLogon $kept
-        Set-State 'GuestNetworkDenyRemovedBySpinema' 1
+    if ($guest.Enabled -and -not (Test-GuestDenied $guest)) { return 'guest' }
+    return 'password'
+}
+
+function Set-GuestAccess([bool]$On) {
+    $guest = Get-GuestAccount
+    if ($On) {
+        if (-not $guest.Enabled) {
+            Save-Original 'OriginalGuestEnabled' 0
+            Enable-LocalUser -SID $guest.SID
+        }
+        $deny = @(Get-DenyNetworkLogon)
+        $kept = @($deny | Where-Object { -not (Test-IsGuestEntry $_ $guest) })
+        if ($kept.Count -ne $deny.Count) {
+            Save-Original 'OriginalGuestDenied' 1
+            Set-DenyNetworkLogon $kept
+        }
+    } elseif ($guest.Enabled) {
+        Save-Original 'OriginalGuestEnabled' 1
+        Disable-LocalUser -SID $guest.SID
     }
 }
 
-function Close-Guest {
+function Get-Firewall { New-Object -ComObject HNetCfg.FwPolicy2 }
+
+# Windows' file sharing on the private profile (2), as Settings shows it.
+function Test-FileSharing {
+    (Get-Firewall).IsRuleGroupEnabled(2, $FileSharingGroup)
+}
+
+function Enable-FileSharing {
+    if (-not (Test-FileSharing)) {
+        Save-Original 'OriginalFileSharing' 0
+        # private only: Windows splits rules shared with the public profile (checked on the VM)
+        (Get-Firewall).EnableRuleGroup(2, $FileSharingGroup, $true)
+    }
+}
+
+function Restore-Original {
     $guest = Get-GuestAccount
-    if ((Get-State 'GuestNetworkDenyRemovedBySpinema') -eq 1) {
+    $enabled = Get-State 'OriginalGuestEnabled'
+    if ($null -ne $enabled) {
+        if ($enabled -eq 1) { Enable-LocalUser -SID $guest.SID } else { Disable-LocalUser -SID $guest.SID }
+        Clear-State 'OriginalGuestEnabled'
+    }
+    $denied = Get-State 'OriginalGuestDenied'
+    if ($null -ne $denied) {
         $deny = @(Get-DenyNetworkLogon)
-        if (-not ($deny | Where-Object { Test-IsGuestEntry $_ $guest })) {
+        if ($denied -eq 1 -and -not ($deny | Where-Object { Test-IsGuestEntry $_ $guest })) {
             Set-DenyNetworkLogon ($deny + "*$($guest.SID.Value)")
         }
-        Clear-State 'GuestNetworkDenyRemovedBySpinema'
+        Clear-State 'OriginalGuestDenied'
     }
-    if ((Get-State 'GuestEnabledBySpinema') -eq 1) {
-        Disable-LocalUser -SID $guest.SID
-        Clear-State 'GuestEnabledBySpinema'
+    $sharing = Get-State 'OriginalFileSharing'
+    if ($null -ne $sharing) {
+        (Get-Firewall).EnableRuleGroup(2, $FileSharingGroup, ($sharing -eq 1))
+        Clear-State 'OriginalFileSharing'
     }
+}
+
+# What differs now from the recorded original values, in words.
+function Get-Changes {
+    $guest = Get-GuestAccount
+    $changes = @()
+    $sharing = Get-State 'OriginalFileSharing'
+    if ($sharing -eq 0 -and (Test-FileSharing)) { $changes += 'file sharing turned on (private networks)' }
+    $enabled = Get-State 'OriginalGuestEnabled'
+    if ($enabled -eq 0 -and $guest.Enabled) { $changes += 'Guest account turned on (password protected sharing off)' }
+    if ($enabled -eq 1 -and -not $guest.Enabled) { $changes += 'Guest account turned off (password protected sharing on)' }
+    if ((Get-State 'OriginalGuestDenied') -eq 1 -and -not (Test-GuestDenied $guest)) {
+        $changes += 'Guest allowed to log on from the network'
+    }
+    return $changes
 }
 
 function ConvertTo-PlainText([Security.SecureString]$Secure) {
@@ -216,10 +289,25 @@ $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 if (-not $admin -and $Mode -ne 'status') { throw 'Run this as administrator.' }
 
 switch ($Mode) {
+    'keep' {
+        if (-not (Test-Path $ShareDir)) { throw "No folder $ShareDir." }
+        if (-not (Test-FileSharing)) {
+            throw 'File sharing is off on this PC (private networks): choose guest or password, which turn it on.'
+        }
+        if ((Get-PcMode) -eq 'guest') {
+            Write-Host 'This PC allows guests: anyone on the network can read the Spinema share.'
+        } else {
+            Write-Host 'Other devices log in with an account of this PC to read the Spinema share.'
+        }
+        Publish-Share $Everyone
+        Close-User
+        Set-State 'ShareAccess' 'keep'
+    }
     'guest' {
         if (-not (Test-Path $ShareDir)) { throw "No folder $ShareDir." }
         Write-Host 'Guest access enables the Guest account: a guest can then read every share of this PC open to Everyone.'
-        Open-Guest
+        Enable-FileSharing
+        Set-GuestAccess $true
         Publish-Share $Everyone
         Close-User
         Set-State 'ShareAccess' 'guest'
@@ -227,20 +315,41 @@ switch ($Mode) {
     'password' {
         if (-not (Test-Path $ShareDir)) { throw "No folder $ShareDir." }
         $password = Read-NewPassword
+        Enable-FileSharing
         Open-User $password
         Publish-Share $UserName
-        Close-Guest
+        Set-GuestAccess $false
         Set-State 'ShareAccess' 'password'
     }
     'remove' {
         Unpublish-Share
         Close-User
-        Close-Guest
         Clear-State 'ShareAccess'
+    }
+    'restore' {
+        Restore-Original
     }
     'status' {
         $current = Get-State 'ShareAccess'
         if (-not $current) { $current = 'none' }
-        Write-Output $current
+        Write-Output "Spinema share: $current"
+        if ($admin) {
+            $pps = if ((Get-PcMode) -eq 'guest') { 'off (guests allowed)' } else { 'on' }
+            $files = if (Test-FileSharing) { 'on' } else { 'off' }
+            Write-Output "This PC: password protected sharing $pps, file sharing $files (private networks)"
+            $changes = @(Get-Changes)
+            if ($changes.Count) { Write-Output "Changed by Spinema: $($changes -join '; ')" }
+        }
+        Write-Output 'Change it: spinema-share.ps1 keep | guest | password | remove | restore'
+    }
+    'probe' {
+        $current = Get-State 'ShareAccess'
+        if (-not $current) { $current = 'none' }
+        $pc = Get-PcMode
+        $files = if (Test-FileSharing) { 'on' } else { 'off' }
+        Write-Output "$pc $files $current"
+    }
+    'changes' {
+        Write-Output ((@(Get-Changes)) -join '; ')
     }
 }
