@@ -4,4 +4,5 @@
 *.sh                 text eol=lf
 scripts/deb-postinst text eol=lf
 scripts/deb-postrm   text eol=lf
+scripts/spinema-share text eol=lf
 *.ps1                text eol=crlf
