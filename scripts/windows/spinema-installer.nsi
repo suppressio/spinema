@@ -39,7 +39,8 @@ SetCompressor /SOLID lzma
 
 ; the 64-bit PowerShell: a 32-bit one (NSIS itself is 32-bit) has no
 ; LocalAccounts module and keeps its state under WOW6432Node (#236's note on #232)
-!define POWERSHELL '"$WINDIR\sysnative\WindowsPowerShell\v1.0\powershell.exe"'
+!define POWERSHELL_PATH "$WINDIR\sysnative\WindowsPowerShell\v1.0\powershell.exe"
+!define POWERSHELL '"${POWERSHELL_PATH}"'
 !define FIREWALL_RULE "Spinema DLNA"
 !define DLNA_PORT 8201
 
@@ -156,8 +157,10 @@ Section "Spinema" SecMain
 
   CreateDirectory "$SMPROGRAMS\Spinema"
   CreateShortcut "$SMPROGRAMS\Spinema\Spinema.lnk" "$INSTDIR\spinema.cmd"
+  ; -NoExit: status alone would flash and close; this leaves the window open on
+  ; the same (64-bit) PowerShell to run guest/password/remove by hand, as admin
   CreateShortcut "$SMPROGRAMS\Spinema\Spinema - share.lnk" ${POWERSHELL} \
-    '-NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\tools\spinema-share.ps1" status'
+    '-NoProfile -NoExit -ExecutionPolicy Bypass -File "$INSTDIR\tools\spinema-share.ps1" status'
   CreateShortcut "$SMPROGRAMS\Spinema\Uninstall Spinema.lnk" "$INSTDIR\Uninstall.exe"
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -176,7 +179,9 @@ Section "WinFsp" SecWinFsp
     File /oname=WinFsp.msi "${WINFSP_MSI}"
     ExecWait '"msiexec" /i "$PLUGINSDIR\WinFsp.msi" /quiet /norestart' $0
     Delete "$PLUGINSDIR\WinFsp.msi"
+    ; 3010: installed, a reboot is only pending (ERROR_SUCCESS_REBOOT_REQUIRED)
     ${If} $0 != 0
+    ${AndIf} $0 != 3010
       MessageBox MB_OK "Installing WinFsp failed (msiexec exit code $0). Install it yourself from https://winfsp.dev, then run this installer again."
       Abort
     ${EndIf}
@@ -188,12 +193,19 @@ Section "Share" SecShare
   ; Users: Modify (BUILTIN\Users, S-1-5-32-545) - spinema itself mounts Disks here
   nsExec::ExecToLog 'icacls "$INSTDIR\share" /grant *S-1-5-32-545:(OI)(CI)M'
   Pop $0
+  ${If} $0 != 0
+    MessageBox MB_OK "Setting up the share failed (icacls exit code $0). Try again later from the Start menu (Spinema - share)."
+    Goto ShareDone
+  ${EndIf}
 
   ${If} $ShareMode == "password"
     FileOpen $1 "$PLUGINSDIR\spinema-share-password.txt" w
     FileWrite $1 "$SharePassword$\r$\n"
     FileClose $1
-    nsExec::ExecToLog 'cmd.exe /c ""$WINDIR\sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\tools\spinema-share.ps1" password < "$PLUGINSDIR\spinema-share-password.txt""'
+    ; cmd.exe /c strips exactly one leading/trailing quote from its argument (its
+    ; documented "old behaviour"): the whole line needs an extra pair, since
+    ; redirection (<) only works through a shell, unlike the other nsExec calls here
+    nsExec::ExecToLog 'cmd.exe /c ""${POWERSHELL_PATH}" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\tools\spinema-share.ps1" password < "$PLUGINSDIR\spinema-share-password.txt""'
     Pop $0
     Delete "$PLUGINSDIR\spinema-share-password.txt"
   ${Else}
@@ -203,9 +215,14 @@ Section "Share" SecShare
   ${If} $0 != 0
     MessageBox MB_OK "Setting up the share failed (exit code $0). Try again later from the Start menu (Spinema - share)."
   ${EndIf}
+  ShareDone:
 SectionEnd
 
 Section "Firewall" SecFirewall
+  ; cleared first: netsh does not deduplicate by name, and running this installer
+  ; again (repair, over an existing install) must not pile up repeated rules
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="${FIREWALL_RULE}"'
+  Pop $0
   nsExec::ExecToLog 'netsh advfirewall firewall add rule name="${FIREWALL_RULE}" dir=in action=allow protocol=TCP localport=${DLNA_PORT} profile=private'
   Pop $0
   ${If} $0 != 0
@@ -217,11 +234,18 @@ Section "Uninstall"
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="${FIREWALL_RULE}"'
   Pop $0
 
-  ; spinema-share.ps1 keeps what it must undo under HKLM\SOFTWARE\Spinema:
-  ; "remove" first, then the key goes (#236's note on #232)
+  ; spinema-share.ps1 keeps what it must undo (Guest enabled, the network-logon
+  ; deny entry removed) under HKLM\SOFTWARE\Spinema: "remove" first, then the key
+  ; goes (#236's note on #232) - only on success, or that record is lost and
+  ; those machine-wide changes can never be undone again
   nsExec::ExecToLog '${POWERSHELL} -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\tools\spinema-share.ps1" remove'
   Pop $0
-  DeleteRegKey HKLM "SOFTWARE\Spinema"
+  ${If} $0 == 0
+    DeleteRegKey HKLM "SOFTWARE\Spinema"
+  ${Else}
+    MessageBox MB_OK "Removing the share failed (exit code $0). Run $INSTDIR\tools\spinema-share.ps1 remove by hand (as administrator), then uninstall again."
+    Abort
+  ${EndIf}
 
   RMDir /r "$INSTDIR\python"
   RMDir /r "$INSTDIR\src"
