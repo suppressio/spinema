@@ -7,6 +7,7 @@
 ;   python\, src\, loaders\, dll\, bin\, licenses\   scripts/build-windows-files.sh's tree
 ;   spinema.cmd                                      launcher (bin\ first on PATH)
 ;   tools\spinema-share.ps1                          share tool (#234, #236)
+;   tools\get-libdvdcss.py                           libdvdcss, on the user's request only (#232)
 ;   share\                                            Modify for the users; spinema mounts
 ;                                                      Disks inside it (osplatform.py)
 ; plus: the WinFsp MSI, silently, when missing (checked the way mfusepy itself finds
@@ -14,17 +15,21 @@
 ; its own page); an inbound firewall rule for the DLNA server (TCP 8201, private
 ; profile), so that a cancelled prompt cannot leave a Block rule (docs/RESEARCH.md,
 ; "Windows port" section); a Start menu folder, no autostart (same choice as Linux).
+; libdvdcss is not shipped, like the Debian package: the Start menu's "Spinema - get
+; libdvdcss" and a box on the finish page run tools\get-libdvdcss.py, which downloads
+; it from MSYS2 when the user says so.
 ;
 ; The required defines (see scripts/build-windows-installer.sh):
-;   STAGE_DIR     scripts/build-windows-files.sh's output (python\, src\, ...)
-;   LAUNCHER      scripts/windows/spinema.cmd
-;   SHARE_SCRIPT  scripts/windows/spinema-share.ps1
-;   LICENSE_FILE  the project's LICENSE
-;   WINFSP_MSI    the pinned WinFsp .msi
-;   VERSION       shown in the installer and the uninstall entry
-;   OUT_FILE      the installer .exe this script writes
-!ifndef STAGE_DIR | LAUNCHER | SHARE_SCRIPT | LICENSE_FILE | WINFSP_MSI | VERSION | OUT_FILE
-  !error "Missing /D: STAGE_DIR, LAUNCHER, SHARE_SCRIPT, LICENSE_FILE, WINFSP_MSI, VERSION, OUT_FILE"
+;   STAGE_DIR         scripts/build-windows-files.sh's output (python\, src\, ...)
+;   LAUNCHER          scripts/windows/spinema.cmd
+;   SHARE_SCRIPT      scripts/windows/spinema-share.ps1
+;   GET_DVDCSS_SCRIPT scripts/windows/get-libdvdcss.py
+;   LICENSE_FILE      the project's LICENSE
+;   WINFSP_MSI        the pinned WinFsp .msi
+;   VERSION           shown in the installer and the uninstall entry
+;   OUT_FILE          the installer .exe this script writes
+!ifndef STAGE_DIR | LAUNCHER | SHARE_SCRIPT | GET_DVDCSS_SCRIPT | LICENSE_FILE | WINFSP_MSI | VERSION | OUT_FILE
+  !error "Missing /D: STAGE_DIR, LAUNCHER, SHARE_SCRIPT, GET_DVDCSS_SCRIPT, LICENSE_FILE, WINFSP_MSI, VERSION, OUT_FILE"
 !endif
 
 !include "MUI2.nsh"
@@ -42,7 +47,9 @@ SetCompressor /SOLID lzma
 !define POWERSHELL_PATH "$WINDIR\sysnative\WindowsPowerShell\v1.0\powershell.exe"
 !define POWERSHELL '"${POWERSHELL_PATH}"'
 !define FIREWALL_RULE "Spinema DLNA"
+!define FIREWALL_RULE_SSDP "Spinema DLNA discovery"
 !define DLNA_PORT 8201
+!define SSDP_PORT 1900
 
 Var ShareMode
 Var SharePassword
@@ -58,6 +65,15 @@ Var hPw2
 Page custom ShareModePageCreate ShareModePageLeave
 !insertmacro MUI_PAGE_INSTFILES
 Page custom DecryptionPageCreate
+
+; libdvdcss only when asked (#232): the box is cleared by default. The installer is
+; elevated already, so python.exe gets no second UAC prompt from here. The quotes
+; around the script are $\": the finish page puts the parameters inside its own
+; Exec "...".
+!define MUI_FINISHPAGE_RUN "$INSTDIR\python\python.exe"
+!define MUI_FINISHPAGE_RUN_PARAMETERS '$\"$INSTDIR\tools\get-libdvdcss.py$\"'
+!define MUI_FINISHPAGE_RUN_NOTCHECKED
+!define MUI_FINISHPAGE_RUN_TEXT "Download libdvdcss now (encrypted DVDs)"
 !insertmacro MUI_PAGE_FINISH
 
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -66,6 +82,9 @@ Page custom DecryptionPageCreate
 !insertmacro MUI_LANGUAGE "English"
 
 Function .onInit
+  ; per machine: the Start menu folder of every user, not the one of the admin
+  ; who installs (seen on the VM: the shortcuts landed in that admin's own menu)
+  SetShellVarContext all
   InitPluginsDir
   StrCpy $ShareMode "guest"
 FunctionEnd
@@ -136,10 +155,26 @@ Function DecryptionPageCreate
   Pop $0
   ${NSD_CreateLabel} 0 0u 100% 24u "Commercial Blu-rays need a decryption key database for libaacs: put yours at$\r$\n%APPDATA%\aacs\KEYDB.cfg"
   Pop $0
-  ${NSD_CreateLabel} 0 30u 100% 36u "Encrypted DVDs (CSS) need libdvdcss, not included here (the same choice as the Debian package): get libdvdcss-2.dll and put it next to spinema.cmd, or anywhere already on PATH. See the project's README (Decryption) for where to get it."
+  ${NSD_CreateLabel} 0 30u 100% 36u "Encrypted DVDs (CSS) need libdvdcss, which is not included: Spinema - get libdvdcss, in the Start menu, downloads it from MSYS2 when you choose to, into the python folder (where libdvdread looks for it)."
   Pop $0
   nsDialogs::Show
 FunctionEnd
+
+; Flags a shortcut "Run as administrator". NSIS itself is 32-bit and has no
+; CreateShortcut switch for it: the flag is a bit of the .lnk file, ShellLink's
+; LinkFlags RunAsUser (0x2000, i.e. 0x20 in the byte at offset 0x15), so the byte is
+; read, OR-ed and written back. For the two shortcuts whose program writes under
+; HKLM or Program Files: spinema-share.ps1 refuses a non-elevated run, and
+; python.exe would get Access denied in the install folder.
+!macro SetRunAsAdminShortcut shortcut
+  FileOpen $9 "${shortcut}" a
+  FileSeek $9 0x15 SET
+  FileReadByte $9 $8
+  IntOp $8 $8 | 0x20
+  FileSeek $9 0x15 SET
+  FileWriteByte $9 $8
+  FileClose $9
+!macroend
 
 Section "Spinema" SecMain
   SectionIn RO
@@ -153,6 +188,7 @@ Section "Spinema" SecMain
   File "${LAUNCHER}"
   SetOutPath "$INSTDIR\tools"
   File "${SHARE_SCRIPT}"
+  File "${GET_DVDCSS_SCRIPT}"
   SetOutPath "$INSTDIR"
 
   CreateDirectory "$SMPROGRAMS\Spinema"
@@ -161,6 +197,11 @@ Section "Spinema" SecMain
   ; the same (64-bit) PowerShell to run guest/password/remove by hand, as admin
   CreateShortcut "$SMPROGRAMS\Spinema\Spinema - share.lnk" ${POWERSHELL} \
     '-NoProfile -NoExit -ExecutionPolicy Bypass -File "$INSTDIR\tools\spinema-share.ps1" status'
+  !insertmacro SetRunAsAdminShortcut "$SMPROGRAMS\Spinema\Spinema - share.lnk"
+  ; libdvdcss is never shipped: this asks, then downloads it from MSYS2 (#232)
+  CreateShortcut "$SMPROGRAMS\Spinema\Spinema - get libdvdcss.lnk" "$INSTDIR\python\python.exe" \
+    '"$INSTDIR\tools\get-libdvdcss.py"'
+  !insertmacro SetRunAsAdminShortcut "$SMPROGRAMS\Spinema\Spinema - get libdvdcss.lnk"
   CreateShortcut "$SMPROGRAMS\Spinema\Uninstall Spinema.lnk" "$INSTDIR\Uninstall.exe"
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -219,19 +260,36 @@ Section "Share" SecShare
 SectionEnd
 
 Section "Firewall" SecFirewall
-  ; cleared first: netsh does not deduplicate by name, and running this installer
+  ; Bound to python.exe, not only to the port: Windows asks about a program that
+  ; listens when no rule names that program, and a prompt nobody answers leaves
+  ; Block rules for python.exe, which win over any Allow rule. Seen on the VM with
+  ; a port-only rule: two "Python" Block rules, DLNA unreachable; with these, no
+  ; prompt and the port answers. UDP 1900: SSDP discovery (M-SEARCH from players).
+  ; Cleared first: netsh does not deduplicate by name, and running this installer
   ; again (repair, over an existing install) must not pile up repeated rules
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="${FIREWALL_RULE}"'
   Pop $0
-  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="${FIREWALL_RULE}" dir=in action=allow protocol=TCP localport=${DLNA_PORT} profile=private'
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="${FIREWALL_RULE_SSDP}"'
   Pop $0
+  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="${FIREWALL_RULE}" dir=in action=allow program="$INSTDIR\python\python.exe" protocol=TCP localport=${DLNA_PORT} profile=private'
+  Pop $0
+  ${If} $0 = 0
+    nsExec::ExecToLog 'netsh advfirewall firewall add rule name="${FIREWALL_RULE_SSDP}" dir=in action=allow program="$INSTDIR\python\python.exe" protocol=UDP localport=${SSDP_PORT} profile=private'
+    Pop $0
+  ${EndIf}
   ${If} $0 != 0
     MessageBox MB_OK "Adding the firewall rule failed (exit code $0). DLNA players may get a Windows Firewall prompt the first time."
   ${EndIf}
 SectionEnd
 
+Function un.onInit
+  SetShellVarContext all
+FunctionEnd
+
 Section "Uninstall"
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="${FIREWALL_RULE}"'
+  Pop $0
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="${FIREWALL_RULE_SSDP}"'
   Pop $0
 
   ; spinema-share.ps1 keeps what it must undo (Guest enabled, the network-logon
@@ -247,12 +305,12 @@ Section "Uninstall"
     Abort
   ${EndIf}
 
-  RMDir /r "$INSTDIR\python"
+  RMDir /r "$INSTDIR\python"   ; with libdvdcss-2.dll, if the user got it
   RMDir /r "$INSTDIR\src"
   RMDir /r "$INSTDIR\loaders"
   RMDir /r "$INSTDIR\dll"
   RMDir /r "$INSTDIR\bin"
-  RMDir /r "$INSTDIR\licenses"
+  RMDir /r "$INSTDIR\licenses"   ; with libdvdcss's licence
   RMDir /r "$INSTDIR\tools"
   RMDir /r "$INSTDIR\share"
   Delete "$INSTDIR\spinema.cmd"
