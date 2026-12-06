@@ -122,7 +122,7 @@ Stop it with `Ctrl+C`. Updating and uninstalling: [below](#updating-and-uninstal
 - [ ] Put your keys in `%APPDATA%\aacs\` and `%APPDATA%\bdplus\` (see [Decryption](#decryption-bring-your-own-keys)). For encrypted DVDs, tick *Download libdvdcss now* on the last page, or later run *Spinema - get libdvdcss* from the Start menu.
 - [ ] Start **Spinema** from the Start menu when you want to watch something: a console window opens with the same log as on Linux; close it, or press `Ctrl+C`, to stop. With options, from a console: `"C:\Program Files\Spinema\spinema.cmd" --audio-lang ita,eng --subs ita,eng E:`.
 
-The installer also installs [WinFsp](https://winfsp.dev) when it is missing, and lets Spinema's media server (DLNA) through the Windows firewall on private networks. Changing the share later, updating and uninstalling: [docs/WINDOWS.md](docs/WINDOWS.md).
+The installer also installs [WinFsp](https://winfsp.dev) when it is missing, and lets Spinema's media server through the Windows firewall on private networks; the media server (DLNA) runs only when you start Spinema with `--share dlna` or `--share both` ([details](docs/OPTIONS.md#dlnaupnp-instead-of-samba)). Changing the share later, updating and uninstalling: [docs/WINDOWS.md](docs/WINDOWS.md).
 
 ### Other ways to install
 
