@@ -85,7 +85,7 @@ From here on only discs with something special are added: a problem, an unusual 
 
 ## On the PC
 
-- **Linux**: Debian testing (native install); the install script also verified in clean Debian 13 and Ubuntu 24.04 containers (FFmpeg 7.1 and 6.1), and the Docker image.
+- **Linux**: Debian testing (native install); the install script also verified in clean Debian 13 and Ubuntu 24.04 containers (FFmpeg 7.1 and 6.1), where CI also installs the `.deb` on every change to it; and the Docker image.
 - **Windows**: Windows 11 in a VM (QEMU/KVM, 2 cores) with the PC's SATA drive passed through, with the [installer](../README.md#install-on-windows): Predator 2 (AACS + BD+, keys in `%APPDATA%`) and a CSS DVD (libdvdcss downloaded from the installer's last page), read by the normal user; the share and DLNA reached from another machine. edge264 gives the same frames as on Linux (about 4.3× real time on 2 cores). Not tried yet: a 3D disc played on Windows, a real Windows PC.
 - **Decryption**: libaacs with a `KEYDB.cfg`, and MakeMKV 2.0.0 (libmmbd, AACS only); decrypted BDMV folders.
 - **Encoding**: NVIDIA NVENC, Intel VAAPI and x264 on the CPU (see below for VAAPI).

@@ -25,7 +25,7 @@ Per Debian o Ubuntu. [`scripts/install.sh`](../scripts/install.sh), lanciato con
    cd spinema
    ./scripts/install.sh
    ```
-2. Segui i passi da 2 a 6 del [pacchetto della release](../README.it.md#installare-su-debian-o-ubuntu): il gruppo, il lettore, le chiavi, il firewall, il primo avvio.
+2. Segui i passi da 3 a 6 del [pacchetto della release](../README.it.md#installare-su-debian-o-ubuntu): il lettore, le chiavi, il firewall, il primo avvio. Il passo 2 non vale: il gruppo `spinema` arriva solo con il pacchetto.
 
 Opzioni dello script:
 - `--share samba` (predefinito): `fuse3` di sistema per l'adapter vendored `mfusepy.py`, e Samba per la cartella di rete.
