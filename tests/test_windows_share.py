@@ -18,7 +18,7 @@ PARAMS = TEXT[TEXT.index("param(") : TEXT.index("$ErrorActionPreference")]
 
 
 def test_modes() -> None:
-    assert ("[ValidateSet('keep', 'guest', 'password', 'remove', 'restore', 'status', "
+    assert ("[ValidateSet('follow', 'guest', 'password', 'remove', 'restore', 'status', "
             "'probe', 'changes')]") in TEXT
 
 
@@ -65,15 +65,15 @@ def test_records_each_original_value_once() -> None:
     assert "if ($null -eq (Get-State $Name))" in save
 
 
-def test_keep_changes_no_setting_of_the_pc() -> None:
-    keep = _block("keep")
+def test_follow_changes_no_setting_of_the_pc() -> None:
+    keep = _block("follow")
     for step in ("Set-GuestAccess", "Enable-FileSharing", "Restore-Original"):
         assert step not in keep
     assert "Publish-Share $Everyone" in keep
 
 
-def test_keep_needs_file_sharing_on() -> None:
-    assert "if (-not (Test-FileSharing))" in _block("keep")
+def test_follow_needs_file_sharing_on() -> None:
+    assert "if (-not (Test-FileSharing))" in _block("follow")
 
 
 def test_guest_and_password_switch_the_whole_pc() -> None:

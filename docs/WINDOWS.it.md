@@ -28,7 +28,7 @@ In ogni caso la condivisione è in sola lettura, e il media server di Spinema (D
 *Spinema - share* nel menu Start apre una finestra PowerShell come amministratore e mostra cosa è impostato ora. Scrivi uno di questi comandi, nella stessa finestra:
 
 ```powershell
-& "C:\Program Files\Spinema\tools\spinema-share.ps1" keep       # segue la condivisione del PC com'è
+& "C:\Program Files\Spinema\tools\spinema-share.ps1" follow     # segue la condivisione del PC com'è
 & "C:\Program Files\Spinema\tools\spinema-share.ps1" guest      # tutto il PC ad accesso guest
 & "C:\Program Files\Spinema\tools\spinema-share.ps1" password   # tutto il PC a condivisione protetta da password
 & "C:\Program Files\Spinema\tools\spinema-share.ps1" restore    # le impostazioni del PC come prima di Spinema
