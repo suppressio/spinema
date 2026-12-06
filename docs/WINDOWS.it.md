@@ -2,7 +2,7 @@
 
 # Spinema su Windows
 
-> Guida per l'utente, aggiornata (installer Windows, in sviluppo per la v1.8): cosa cambia l'installer sul PC per condividere i dischi in rete, e come tornare indietro. La pagina *Network share* dell'installer porta qui.
+> Guida per l'utente, aggiornata (installer Windows, in sviluppo per la v1.8): cosa cambia l'installer sul PC per condividere i dischi in rete, come tornare indietro, aggiornare e disinstallare. Installare e avviare Spinema: il [README](../README.it.md#windows). La pagina *Network share* dell'installer porta qui.
 
 Torna al [README](../README.it.md).
 
@@ -33,6 +33,10 @@ In ogni caso la condivisione è in sola lettura, e il media server di Spinema (D
 & "C:\Program Files\Spinema\tools\spinema-share.ps1" password   # tutto il PC a condivisione protetta da password
 & "C:\Program Files\Spinema\tools\spinema-share.ps1" restore    # le impostazioni del PC come prima di Spinema
 ```
+
+## Aggiornare
+
+Esegui l'installer della versione nuova: sostituisce il programma e rimette le regole del firewall. La sua pagina *Network share* parte dalla scelta che corrisponde al PC com'è adesso. Se i dispositivi entrano come `spinema`, tieni *Password protected sharing* e scrivi di nuovo la password (la stessa o una nuova): *Keep this PC's sharing* toglierebbe l'utente `spinema`. Prima ferma Spinema (chiudi la sua finestra).
 
 ## Disinstallare
 

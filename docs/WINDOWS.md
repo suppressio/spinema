@@ -2,7 +2,7 @@
 
 # Spinema on Windows
 
-> User guide, current (Windows installer, in development for v1.8): what the installer changes on the PC to share the discs on your network, and how to change it back. The installer's *Network share* page links here.
+> User guide, current (Windows installer, in development for v1.8): what the installer changes on the PC to share the discs on your network, how to change it back, updating and uninstalling. Installing and starting Spinema: the [README](../README.md#windows). The installer's *Network share* page links here.
 
 Back to the [README](../README.md).
 
@@ -33,6 +33,10 @@ In every case the share is read only, and Spinema's media server (DLNA, TCP 8201
 & "C:\Program Files\Spinema\tools\spinema-share.ps1" password   # the whole PC to password protected sharing
 & "C:\Program Files\Spinema\tools\spinema-share.ps1" restore    # the PC's settings back as before Spinema
 ```
+
+## Updating
+
+Run the installer of the new version: it replaces the program and puts back the firewall rules. Its *Network share* page starts from the choice that matches the PC as it is now. If the devices log in as `spinema`, keep *Password protected sharing* and type the password again (the same or a new one): *Keep this PC's sharing* would remove the user `spinema`. Stop Spinema first (close its window).
 
 ## Uninstalling
 

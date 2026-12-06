@@ -106,6 +106,7 @@ The Samba share `[Spinema]` is read-only and opens without a password (guest), a
 - Native install or `.deb`: `sudo spinema-share password` asks the password (run it again to change it), `sudo spinema-share guest` goes back, `sudo spinema-share status` prints the current mode. `scripts/install.sh --share-access password` does it at install time; `update.sh`, a new `.deb` and `dpkg-reconfigure` keep the mode and the password.
 - Docker: `SMB_ACCESS=password` and `SMB_PASSWORD=...` in `.env` (anyone who can run `docker inspect` can read it).
 - Password mode adds a system user `spinema` without a login shell and a Samba user of the same name; guest mode removes the Samba user.
+- Windows: the choice is made on the installer's *Network share* page and changes the sharing of the whole PC, not only Spinema's share; see [WINDOWS.md](WINDOWS.md).
 
 ## Audio languages
 
