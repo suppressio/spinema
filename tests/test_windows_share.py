@@ -144,3 +144,21 @@ def test_secedit_files_in_a_new_random_folder() -> None:
     """secedit /configure applies whatever a database it finds holds: no guessable names."""
     assert "[IO.Path]::GetRandomFileName()" in TEXT
     assert "$PID" not in TEXT
+
+
+def test_no_progress_records_in_the_output() -> None:
+    """Windows PowerShell 5.1 writes progress as CLIXML on a redirected stderr, which the
+    installer captures with the probe line."""
+    assert "$ProgressPreference = 'SilentlyContinue'" in TEXT
+
+
+def test_file_sharing_partly_on_is_not_recorded_as_off() -> None:
+    """restore would turn off rules the user had turned on before Spinema."""
+    start = TEXT.index("function Enable-FileSharing")
+    enable = TEXT[start : TEXT.index("function Restore-Original")]
+    assert "if (-not (Test-AnyFileSharingRule))" in enable
+
+
+def test_firewall_profile_read_as_text() -> None:
+    """A CIM enum: `$_.Profile -band 2` throws an invalid cast in PowerShell 5.1 (VM)."""
+    assert "$_.Profile -band" not in TEXT

@@ -56,6 +56,10 @@ SetCompressor /SOLID lzma
 Var ShareMode
 Var SharePassword
 Var SharePasswordConfirm
+Var SharePageSeen
+Var PcMode
+Var PcFiles
+Var SpinemaMode
 Var hRadioFollow
 Var hRadioGuest
 Var hRadioPassword
@@ -110,16 +114,23 @@ FunctionEnd
 Function ShareModePageCreate
   ; the PC's sharing now, from the tool itself: unpacked here, the files are not
   ; installed yet. "<guest|password> <on|off> <spinema's mode|none>"
-  File /oname=$PLUGINSDIR\spinema-share.ps1 "${SHARE_SCRIPT}"
-  nsExec::ExecToStack '${POWERSHELL} -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\spinema-share.ps1" probe'
-  Pop $0
-  Pop $1
-  ${If} $0 != 0
-    StrCpy $1 "unknown off none"
+  ; probed once: Back then Next shows this page again, with the choice made
+  ${If} $SharePageSeen != 1
+    File /oname=$PLUGINSDIR\spinema-share.ps1 "${SHARE_SCRIPT}"
+    nsExec::ExecToStack '${POWERSHELL} -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\spinema-share.ps1" probe'
+    Pop $0
+    Pop $1
+    ${If} $0 != 0
+      StrCpy $1 "unknown off none"
+    ${EndIf}
+    ${WordFind} $1 " " "+1" $PcMode        ; guest | password | unknown
+    ${WordFind} $1 " " "+2" $PcFiles       ; on | off
+    ${WordFind} $1 " " "+3" $SpinemaMode   ; follow | guest | password | none, then a line end
+    ${WordFind} $SpinemaMode "$\r" "+1" $SpinemaMode
   ${EndIf}
-  ${WordFind} $1 " " "+1" $R1   ; guest | password | unknown
-  ${WordFind} $1 " " "+2" $R2   ; on | off
-  ${WordFind} $1 " " "+3" $R3   ; follow | guest | password | none (a line end follows)
+  StrCpy $R1 $PcMode
+  StrCpy $R2 $PcFiles
+  StrCpy $R3 $SpinemaMode
 
   ${If} $R1 == "guest"
     StrCpy $R4 "password protected sharing OFF (guests allowed)"
@@ -173,15 +184,28 @@ Function ShareModePageCreate
 
   ; follow needs file sharing on. Guest is never preselected: it changes the whole
   ; PC, so it is chosen on purpose; password is, where Spinema already uses it.
-  ${WordFind} $R3 "$\r" "+1" $R3
   ${If} $R2 != "on"
     EnableWindow $hRadioFollow 0
+  ${EndIf}
+  ${If} $SharePageSeen == 1
+    ; back on this page: the choice made, and the passwords typed
+    ${NSD_SetText} $hPw1 $SharePassword
+    ${NSD_SetText} $hPw2 $SharePasswordConfirm
+    ${If} $ShareMode == "password"
+      ${NSD_Check} $hRadioPassword
+    ${ElseIf} $ShareMode == "guest"
+      ${NSD_Check} $hRadioGuest
+    ${Else}
+      ${NSD_Check} $hRadioFollow
+    ${EndIf}
+  ${ElseIf} $R2 != "on"
     ${NSD_Check} $hRadioPassword
   ${ElseIf} $R3 == "password"
     ${NSD_Check} $hRadioPassword
   ${Else}
     ${NSD_Check} $hRadioFollow
   ${EndIf}
+  StrCpy $SharePageSeen 1
   Call ShareModeUpdateEnabled
   nsDialogs::Show
 FunctionEnd
@@ -360,14 +384,19 @@ Section "Uninstall"
   nsExec::ExecToStack '${POWERSHELL} -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\tools\spinema-share.ps1" changes'
   Pop $0
   Pop $1
-  ${If} $0 == 0
-  ${AndIf} $1 != ""
+  ; a failure keeps the record of the original values: abort before the key goes
+  ${If} $0 != 0
+    MessageBox MB_OK "Reading what Spinema changed on this PC failed (exit code $0). Run $INSTDIR\tools\spinema-share.ps1 changes by hand (as administrator), then uninstall again." /SD IDOK
+    Abort
+  ${EndIf}
+  ${If} $1 != ""
   ${AndIf} $1 != "$\r$\n"
     MessageBox MB_YESNO|MB_DEFBUTTON2 "Spinema changed this PC's sharing settings: $1$\r$\nPut them back as they were before Spinema?" /SD IDNO IDNO KeepPcSettings
     nsExec::ExecToLog '${POWERSHELL} -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\tools\spinema-share.ps1" restore'
     Pop $0
     ${If} $0 != 0
-      MessageBox MB_OK "Putting the settings back failed (exit code $0): change them in Windows' Advanced sharing settings." /SD IDOK
+      MessageBox MB_OK "Putting the settings back failed (exit code $0). Run $INSTDIR\tools\spinema-share.ps1 restore by hand (as administrator), then uninstall again." /SD IDOK
+      Abort
     ${EndIf}
   ${EndIf}
   KeepPcSettings:

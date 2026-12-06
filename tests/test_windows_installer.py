@@ -274,4 +274,18 @@ def test_uninstall_leaves_the_pc_settings_unless_asked() -> None:
 def test_guest_is_never_preselected() -> None:
     """Guest changes the whole PC: chosen on purpose only (seen on the VM: a PC set up
     as guest before got it preselected)."""
-    assert "${NSD_Check} $hRadioGuest" not in PAGE
+    first_visit = PAGE[PAGE.index('${ElseIf} $R2 != "on"') : PAGE.index("StrCpy $SharePageSeen 1")]
+    assert "$hRadioGuest" not in first_visit
+
+
+def test_uninstall_keeps_the_record_when_changes_or_restore_fail() -> None:
+    """A failed changes/restore aborts before the key goes: the original values stay."""
+    changes = UNINSTALL_SECTION.index('spinema-share.ps1" changes')
+    delete = UNINSTALL_SECTION.index('DeleteRegKey HKLM "SOFTWARE\\Spinema"')
+    assert UNINSTALL_SECTION[changes:delete].count("Abort") == 2
+
+
+def test_share_page_keeps_the_choice_on_back() -> None:
+    """Back then Next shows the page again: probed once, the choice and passwords kept."""
+    assert "${If} $SharePageSeen != 1" in PAGE
+    assert "${NSD_SetText} $hPw1 $SharePassword" in PAGE
