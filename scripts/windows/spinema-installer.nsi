@@ -56,7 +56,7 @@ SetCompressor /SOLID lzma
 Var ShareMode
 Var SharePassword
 Var SharePasswordConfirm
-Var hRadioKeep
+Var hRadioFollow
 Var hRadioGuest
 Var hRadioPassword
 Var hPw1
@@ -90,7 +90,7 @@ Function .onInit
   SetShellVarContext all
   InitPluginsDir
   ; the least change, and what a silent install does: no setting of the PC changes
-  StrCpy $ShareMode "keep"
+  StrCpy $ShareMode "follow"
 FunctionEnd
 
 Function ShareModeUpdateEnabled
@@ -119,7 +119,7 @@ Function ShareModePageCreate
   ${EndIf}
   ${WordFind} $1 " " "+1" $R1   ; guest | password | unknown
   ${WordFind} $1 " " "+2" $R2   ; on | off
-  ${WordFind} $1 " " "+3" $R3   ; keep | guest | password | none (a line end follows)
+  ${WordFind} $1 " " "+3" $R3   ; follow | guest | password | none (a line end follows)
 
   ${If} $R1 == "guest"
     StrCpy $R4 "password protected sharing OFF (guests allowed)"
@@ -134,8 +134,8 @@ Function ShareModePageCreate
   Pop $0
 
   ${NSD_CreateRadioButton} 0 0u 100% 10u "Keep this PC's sharing as it is"
-  Pop $hRadioKeep
-  ${NSD_OnClick} $hRadioKeep ShareModeOnRadio
+  Pop $hRadioFollow
+  ${NSD_OnClick} $hRadioFollow ShareModeOnRadio
   ${NSD_CreateLabel} 12u 11u 95% 18u \
     "Only adds the read-only share \\PC\Spinema: no setting of this PC changes. Guests read it if this PC allows guests; otherwise devices log in with an account of this PC."
   Pop $0
@@ -171,9 +171,9 @@ Function ShareModePageCreate
   ${NSD_CreateLabel} 62% 122u 38% 10u "Later: Spinema - share (Start menu)"
   Pop $0
 
-  ; keep needs file sharing on; a PC set up by Spinema before shows that choice
+  ; follow needs file sharing on; a PC set up by Spinema before shows that choice
   ${If} $R2 != "on"
-    EnableWindow $hRadioKeep 0
+    EnableWindow $hRadioFollow 0
     StrCpy $R3 "password"
   ${EndIf}
   ${WordFind} $R3 "$\r" "+1" $R3
@@ -182,7 +182,7 @@ Function ShareModePageCreate
   ${ElseIf} $R3 == "guest"
     ${NSD_Check} $hRadioGuest
   ${Else}
-    ${NSD_Check} $hRadioKeep
+    ${NSD_Check} $hRadioFollow
   ${EndIf}
   Call ShareModeUpdateEnabled
   nsDialogs::Show
@@ -206,7 +206,7 @@ Function ShareModePageLeave
   ${ElseIf} $1 = 1
     StrCpy $ShareMode "guest"
   ${Else}
-    StrCpy $ShareMode "keep"
+    StrCpy $ShareMode "follow"
   ${EndIf}
 FunctionEnd
 
@@ -311,7 +311,7 @@ Section "Share" SecShare
     Pop $0
     Delete "$PLUGINSDIR\spinema-share-password.txt"
   ${Else}
-    ; keep or guest
+    ; follow or guest
     nsExec::ExecToLog '${POWERSHELL} -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\tools\spinema-share.ps1" $ShareMode'
     Pop $0
   ${EndIf}

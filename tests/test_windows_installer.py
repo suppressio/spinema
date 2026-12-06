@@ -109,8 +109,8 @@ def test_no_autostart() -> None:
 PAGE = NSI[NSI.index("Function ShareModePageCreate") : NSI.index("Function ShareModePageLeave")]
 
 
-def test_share_mode_page_offers_keep_guest_and_password() -> None:
-    for mode in ("keep", "guest", "password"):
+def test_share_mode_page_offers_follow_guest_and_password() -> None:
+    for mode in ("follow", "guest", "password"):
         assert f'StrCpy $ShareMode "{mode}"' in NSI
     assert "Keep this PC's sharing as it is" in PAGE
 
@@ -122,16 +122,16 @@ def test_share_page_reads_the_pcs_sharing_first() -> None:
     assert 'spinema-share.ps1" probe' in PAGE
 
 
-def test_keep_is_the_default_and_the_silent_choice() -> None:
+def test_follow_is_the_default_and_the_silent_choice() -> None:
     """The least change: nothing of the PC's settings (a silent install never asks)."""
     start = NSI.index("Function .onInit")
     init = NSI[start : NSI.index("FunctionEnd", start)]
-    assert 'StrCpy $ShareMode "keep"' in init
-    assert "${NSD_Check} $hRadioKeep" in PAGE
+    assert 'StrCpy $ShareMode "follow"' in init
+    assert "${NSD_Check} $hRadioFollow" in PAGE
 
 
-def test_keep_cannot_be_chosen_with_file_sharing_off() -> None:
-    assert "EnableWindow $hRadioKeep 0" in PAGE
+def test_follow_cannot_be_chosen_with_file_sharing_off() -> None:
+    assert "EnableWindow $hRadioFollow 0" in PAGE
 
 
 def test_share_page_says_every_choice_changes_the_pc() -> None:

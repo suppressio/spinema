@@ -28,7 +28,7 @@ In every case the share is read only, and Spinema's media server (DLNA, TCP 8201
 *Spinema - share* in the Start menu opens a PowerShell window as administrator and shows what is set now. Type one of these, in the same window:
 
 ```powershell
-& "C:\Program Files\Spinema\tools\spinema-share.ps1" keep       # follow the PC's sharing as it is
+& "C:\Program Files\Spinema\tools\spinema-share.ps1" follow     # follow the PC's sharing as it is
 & "C:\Program Files\Spinema\tools\spinema-share.ps1" guest      # the whole PC to guest access
 & "C:\Program Files\Spinema\tools\spinema-share.ps1" password   # the whole PC to password protected sharing
 & "C:\Program Files\Spinema\tools\spinema-share.ps1" restore    # the PC's settings back as before Spinema

@@ -1,6 +1,6 @@
 # How other machines open the Spinema share (#234, #236, #232). Run elevated.
 #
-#   spinema-share.ps1 keep       follow this PC's sharing as it is: the share is read by
+#   spinema-share.ps1 follow     follow this PC's sharing as it is: the share is read by
 #                                Everyone, so by a guest if the PC allows guests, else by
 #                                any account of this PC; no setting of the PC changes
 #   spinema-share.ps1 guest      the whole PC to guest access: the Guest account on (what
@@ -27,7 +27,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('keep', 'guest', 'password', 'remove', 'restore', 'status', 'probe', 'changes')]
+    [ValidateSet('follow', 'guest', 'password', 'remove', 'restore', 'status', 'probe', 'changes')]
     [string]$Mode,
     # The shared folder; default <install dir>\share, this script being in <install dir>\tools.
     [string]$ShareDir
@@ -289,7 +289,7 @@ $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 if (-not $admin -and $Mode -ne 'status') { throw 'Run this as administrator.' }
 
 switch ($Mode) {
-    'keep' {
+    'follow' {
         if (-not (Test-Path $ShareDir)) { throw "No folder $ShareDir." }
         if (-not (Test-FileSharing)) {
             throw 'File sharing is off on this PC (private networks): choose guest or password, which turn it on.'
@@ -301,7 +301,7 @@ switch ($Mode) {
         }
         Publish-Share $Everyone
         Close-User
-        Set-State 'ShareAccess' 'keep'
+        Set-State 'ShareAccess' 'follow'
     }
     'guest' {
         if (-not (Test-Path $ShareDir)) { throw "No folder $ShareDir." }
@@ -340,7 +340,7 @@ switch ($Mode) {
             $changes = @(Get-Changes)
             if ($changes.Count) { Write-Output "Changed by Spinema: $($changes -join '; ')" }
         }
-        Write-Output 'Change it: spinema-share.ps1 keep | guest | password | remove | restore'
+        Write-Output 'Change it: spinema-share.ps1 follow | guest | password | remove | restore'
     }
     'probe' {
         $current = Get-State 'ShareAccess'
