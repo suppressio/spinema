@@ -33,6 +33,9 @@ param(
     [string]$ShareDir
 )
 $ErrorActionPreference = 'Stop'
+# No progress records: on a redirected stderr Windows PowerShell 5.1 writes them as
+# CLIXML, which the installer would read together with the probe line.
+$ProgressPreference = 'SilentlyContinue'
 # Any error ends the script with exit code 1: the installer checks it.
 trap { Write-Error $_ -ErrorAction Continue; exit 1 }
 # Windows PowerShell 5.1 has no $PSScriptRoot in parameter defaults.
@@ -166,9 +169,17 @@ function Test-FileSharing {
     (Get-Firewall).IsRuleGroupEnabled(2, $FileSharingGroup)
 }
 
+# Any rule of the group on for the private profile: the group partly on, as a user may
+# have set it (only ping, say); recorded as off, restore would turn those rules off too.
+# Profile is a CIM enum: -band on it fails in Windows PowerShell 5.1 (seen on the VM).
+function Test-AnyFileSharingRule {
+    [bool](Get-NetFirewallRule -Group $FileSharingGroup -ErrorAction SilentlyContinue |
+        Where-Object { $_.Enabled -eq 'True' -and $_.Profile.ToString() -match 'Private|Any' })
+}
+
 function Enable-FileSharing {
     if (-not (Test-FileSharing)) {
-        Save-Original 'OriginalFileSharing' 0
+        if (-not (Test-AnyFileSharingRule)) { Save-Original 'OriginalFileSharing' 0 }
         # private only: Windows splits rules shared with the public profile (checked on the VM)
         (Get-Firewall).EnableRuleGroup(2, $FileSharingGroup, $true)
     }
