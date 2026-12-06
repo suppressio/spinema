@@ -73,6 +73,10 @@ if [ "$mode" = recommends ]; then
     testparm -s --section-name Spinema --parameter-name 'valid users' | grep -qx spinema
     [ "$(grep -cxF '# >>> spinema >>>' /etc/samba/smb.conf)" = 1 ]
     pdbedit -L | grep -q '^spinema:'
+    # the Samba user gone (Samba reinstalled): the share stays closed, never guest
+    smbpasswd -x spinema
+    dpkg-reconfigure spinema
+    [ "$(spinema-share status)" = password ]
     spinema-share guest
     if pdbedit -L | grep -q '^spinema:'; then echo "Samba user left in guest mode" >&2; exit 1; fi
     echo test-password | spinema-share password
