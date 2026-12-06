@@ -10,7 +10,7 @@ Come avviare il programma da un clone, dove stanno le cose nel codice, cosa cont
 
 ## Preparazione
 
-1. Fai una volta l'installazione nativa (lo [script nativo](../README.it.md#script-nativo-da-una-copia-del-progetto) nel README), compresa la condivisione Samba. Installa anche tutto quello che serve a un clone:
+1. Fai una volta l'installazione nativa (lo [script da una copia del progetto](INSTALLATION.it.md#script-da-una-copia-del-progetto)), compresa la condivisione Samba. Installa anche tutto quello che serve a un clone:
    - i pacchetti di sistema (FFmpeg, libbluray, libdvdread, fuse3; Samba quando usi la condivisione Samba);
    - il decoder edge264 in `/opt/spinema/bin`;
    - la cartella semplice `/srv/spinema` (spinema monta `Disks` al suo interno a ogni avvio);

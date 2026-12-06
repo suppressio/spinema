@@ -2,13 +2,14 @@
 
 # Le opzioni nel dettaglio
 
-> Riferimento, aggiornato: tutte le opzioni del programma, per la strada nativa e per Docker.
+> Riferimento, aggiornato: tutte le opzioni del programma, su Linux (pacchetto o script), con Docker e su Windows.
 
 Le impostazioni predefinite funzionano: questa pagina serve solo se vuoi cambiare cosa offre la cartella condivisa (lingue, sottotitoli, qualità) o come si comporta. Torna al [README](../README.it.md).
 
 **Dove si mettono le opzioni:**
-- strada nativa: sulla riga di comando, per esempio `spinema --audio-lang ita,eng --subs ita,eng /dev/sr0`;
-- Docker: nel file `.env` (vedi `.env.example`), poi `docker compose up -d`.
+- Linux, pacchetto o script: sulla riga di comando, per esempio `spinema --audio-lang ita,eng --subs ita,eng /dev/sr0`;
+- Docker: nel file `.env` (vedi `.env.example`), poi `docker compose up -d`;
+- Windows: sulla riga di comando di `spinema.cmd`, per esempio `"C:\Program Files\Spinema\spinema.cmd" --audio-lang ita,eng --subs ita,eng E:`. Le opzioni della riga di comando sono le stesse di Linux.
 
 | Opzione | `.env` (Docker) | Riga di comando (nativo) | Predefinito |
 |---|---|---|---|
@@ -179,7 +180,7 @@ video encoder: vaapi (/dev/dri/renderD128)
 
 `--encoder nvenc|vaapi|x264` forza una scelta invece di farla in automatico. Il suo encode di prova viene comunque eseguito: se fallisce, il programma **si ferma all'avvio** con un messaggio chiaro, invece di ripiegare in silenzio su un encoder più lento.
 
-Docker: `ENCODER` in `.env`, più il file compose aggiuntivo giusto per raggiungere la GPU — `docker-compose.nvidia.yml` per NVENC, `docker-compose.vaapi.yml` per VAAPI (vedi il [README](../README.it.md#docker)).
+Docker: `ENCODER` in `.env`, più il file compose aggiuntivo giusto per raggiungere la GPU — `docker-compose.nvidia.yml` per NVENC, `docker-compose.vaapi.yml` per VAAPI (vedi [INSTALLATION.it.md](INSTALLATION.it.md#docker)).
 
 ## Log
 

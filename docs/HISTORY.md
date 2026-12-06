@@ -1,8 +1,8 @@
-🌐 **English** | [Italiano](ROADMAP.it.md)
+🌐 **English** | [Italiano](HISTORY.it.md)
 
-# Roadmap
+# History: how the first versions were built
 
-> Plan, kept up to date: what is done and what comes next. The *Phases* section is the historical record of how the 3D path was first built and verified, and is not updated.
+> **Historical document**, no longer updated: it was the roadmap of the first versions, up to 2D Blu-rays, DVDs and subtitles, and it records how the 3D path was built and verified, phase by phase. What comes next is planned in the [GitHub milestones](https://github.com/suppressio/spinema/milestones); how the program works today is in [ARCHITECTURE.md](ARCHITECTURE.md), the decryption choices in the [README](../README.md#decryption-bring-your-own-keys).
 
 ## Status
 

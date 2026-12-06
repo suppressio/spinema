@@ -2,7 +2,7 @@
 
 # Spinema su Windows
 
-> Guida per l'utente, aggiornata (installer Windows, in sviluppo per la v1.8): cosa cambia l'installer sul PC per condividere i dischi in rete, come tornare indietro, aggiornare e disinstallare. Installare e avviare Spinema: il [README](../README.it.md#windows). La pagina *Network share* dell'installer porta qui.
+> Guida per l'utente, aggiornata (installer Windows, in sviluppo per la v1.8): cosa cambia l'installer sul PC per condividere i dischi in rete, come tornare indietro, aggiornare e disinstallare. Installare e avviare Spinema: il [README](../README.it.md#installare-su-windows). La pagina *Network share* dell'installer porta qui.
 
 Torna al [README](../README.it.md).
 
