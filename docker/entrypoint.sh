@@ -3,7 +3,17 @@ set -e
 mkdir -p /srv/spinema
 share="${SHARE:-samba}"
 # samba/both still need the smbd in the image; dlna-only needs neither it nor FUSE
-case "$share" in samba|both) smbd --foreground --no-process-group & ;; esac
+case "$share" in samba|both)
+    # SMB_ACCESS=password: the Samba user spinema with SMB_PASSWORD (set on every start)
+    case "${SMB_ACCESS:-guest}" in
+        guest) spinema-share guest ;;
+        password)
+            [ -n "$SMB_PASSWORD" ] || { echo "SMB_ACCESS=password needs SMB_PASSWORD" >&2; exit 1; }
+            printf '%s\n' "$SMB_PASSWORD" | spinema-share password ;;
+        *) echo "SMB_ACCESS must be guest or password (got: $SMB_ACCESS)" >&2; exit 1 ;;
+    esac
+    smbd --foreground --no-process-group & ;;
+esac
 set -- --mount /srv/spinema/Disks --encoder "${ENCODER:-auto}" --share "$share"
 [ -n "$HTTP_PORT" ] && set -- "$@" --http-port "$HTTP_PORT"
 [ -n "$AUDIO_LANG" ] && set -- "$@" --audio-lang "$AUDIO_LANG"

@@ -119,7 +119,7 @@ Stop it with `Ctrl+C`. Updating and uninstalling: [below](#updating-and-uninstal
 
 #### Native script (from a clone)
 
-For a working clone, or to follow the development version. [`scripts/install.sh`](scripts/install.sh), run as your normal user, installs the packages, compiles edge264, installs the command and adds the read-only guest share `[Spinema]` to Samba (Debian/Ubuntu):
+For a working clone, or to follow the development version. [`scripts/install.sh`](scripts/install.sh), run as your normal user, installs the packages, compiles edge264, installs the command and adds the read-only share `[Spinema]` to Samba, open to guests or [with a password](docs/OPTIONS.md#share-access-guest-or-password) (`--share-access`) (Debian/Ubuntu):
 ```console
 git clone https://github.com/suppressio/spinema.git
 cd spinema
@@ -205,7 +205,7 @@ Then delete the project folder.
 ## Step 2 — Watch it on the glasses
 
 - [ ] Insert the disc in the PC and wait about 15 seconds.
-- [ ] On the glasses, headset or TV, open the PC's network share, **Spinema**: many players find it by themselves under "local network", otherwise add its IP address (`hostname -I` on the PC tells you), guest / anonymous access.
+- [ ] On the glasses, headset or TV, open the PC's network share, **Spinema**: many players find it by themselves under "local network", otherwise add its IP address (`hostname -I` on the PC tells you), guest / anonymous access, or the user `spinema` and its password if you [chose one](docs/OPTIONS.md#share-access-guest-or-password).
 - [ ] Open the **Disks** folder (go back and in again if it looks empty). 3D discs are in `Blu-ray 3D/` as `ITA - <movie> - 3D SBS.ts`, normal ones in `Blu-ray/` as `ITA - <movie>.ts`: one file per audio language, plus versions with subtitles (`ITAsubENG - ...`: Italian audio, English subtitles). `Light/` has the same movies at a lower bitrate, for weak Wi-Fi; with `--heavy` (`HEAVY=on`), `Heavy/` has the 2D and 3D ones (not DVDs) at a higher bitrate, for a wired network (not verified on real discs yet, see [Network and quality](docs/OPTIONS.md#network-and-quality)).
 
 ```

@@ -62,6 +62,7 @@ cat > "$package/usr/bin/spinema" <<'WRAPPER'
 PATH="/opt/spinema/bin:$PATH" exec python3 /opt/spinema/app/bd3d_fs.py "$@"
 WRAPPER
 chmod 755 "$package/usr/bin/spinema"
+install -D -m 755 "$REPO_DIR/scripts/spinema-share" "$package/usr/sbin/spinema-share"
 
 cat > "$package/DEBIAN/control" <<CONTROL
 Package: spinema

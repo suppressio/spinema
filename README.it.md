@@ -119,7 +119,7 @@ Si ferma con `Ctrl+C`. Aggiornare e disinstallare: [più sotto](#aggiornare-e-di
 
 #### Script nativo (da una copia del progetto)
 
-Per una copia di lavoro del progetto, o per seguire la versione in sviluppo. [`scripts/install.sh`](scripts/install.sh), avviato come utente normale, installa i pacchetti, compila edge264, installa il comando e aggiunge a Samba la condivisione `[Spinema]` in sola lettura e ad accesso ospite (Debian/Ubuntu):
+Per una copia di lavoro del progetto, o per seguire la versione in sviluppo. [`scripts/install.sh`](scripts/install.sh), avviato come utente normale, installa i pacchetti, compila edge264, installa il comando e aggiunge a Samba la condivisione `[Spinema]` in sola lettura, aperta agli ospiti o [con password](docs/OPTIONS.it.md#accesso-alla-condivisione-ospite-o-password) (`--share-access`) (Debian/Ubuntu):
 ```console
 git clone https://github.com/suppressio/spinema.git
 cd spinema
@@ -205,7 +205,7 @@ Poi cancella la cartella del progetto.
 ## Passo 2 — Guardarlo sugli occhiali
 
 - [ ] Inserisci il disco nel PC e aspetta circa 15 secondi.
-- [ ] Sugli occhiali, sul visore o sulla TV apri la cartella di rete del PC, **Spinema**: molti player la trovano da soli sotto "rete locale", altrimenti aggiungi il suo indirizzo IP (sul PC lo trovi con `hostname -I`), accesso ospite / anonimo.
+- [ ] Sugli occhiali, sul visore o sulla TV apri la cartella di rete del PC, **Spinema**: molti player la trovano da soli sotto "rete locale", altrimenti aggiungi il suo indirizzo IP (sul PC lo trovi con `hostname -I`), accesso ospite / anonimo, oppure l'utente `spinema` con la sua password se [l'hai scelta](docs/OPTIONS.it.md#accesso-alla-condivisione-ospite-o-password).
 - [ ] Apri la cartella **Disks** (se sembra vuota, torna indietro e rientra). I dischi 3D sono in `Blu-ray 3D/` come `ITA - <film> - 3D SBS.ts`, quelli normali in `Blu-ray/` come `ITA - <film>.ts`: un file per ogni lingua audio, più le versioni con i sottotitoli (`ITAsubENG - ...`: audio italiano, sottotitoli inglesi). In `Light/` ci sono gli stessi film a un bitrate più basso, per il Wi-Fi debole; con `--heavy` (`HEAVY=on`), in `Heavy/` ci sono quelli 2D e 3D (non i DVD) a un bitrate più alto, per una rete cablata (non ancora verificato su dischi reali, vedi [Rete e qualità](docs/OPTIONS.it.md#rete-e-qualità)).
 
 ```

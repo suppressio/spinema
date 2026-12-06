@@ -24,6 +24,7 @@ The defaults work: you only need this page to change what the share offers (lang
 | [Video encoder](#video-encoder) | `ENCODER` | `--encoder auto\|nvenc\|vaapi\|x264` | `auto` (NVENC, then VAAPI, then x264) |
 | [Share over Samba, DLNA, or both](#dlnaupnp-instead-of-samba) | `SHARE` | `--share samba\|dlna\|both` | `samba` |
 | [DLNA/HTTP port](#dlnaupnp-instead-of-samba) | `HTTP_PORT` | `--http-port` | `8201` |
+| [Share access: guest or password](#share-access-guest-or-password) | `SMB_ACCESS`, `SMB_PASSWORD` | `install.sh --share-access`, `sudo spinema-share` | guest |
 | [Online episode titles](#online-episode-lookup) | `LOOKUP=on\|off` | `--lookup` | off |
 | Mount point | — | `--mount` | `/srv/spinema/Disks`; Windows: `C:\Program Files\Spinema\share\Disks` |
 | [Program log file](#logs) | — | `--log path` or `none` | `~/.local/state/spinema/spinema.log` |
@@ -97,6 +98,14 @@ spinema --share dlna --audio-lang ita,eng /dev/sr0
 - Seeking works the same way as over SMB: a byte of the file is still a precise second of the movie, so a jump restarts the pipeline from there regardless of whether the player reads it over SMB or HTTP.
 - Docker, DLNA only: `docker compose -f docker-compose.yml -f docker-compose.dlna.yml up -d --build` — no Samba, no FUSE, no port 445 (a Blu-ray drive named by `DRIVE` in `.env` is passed on by itself, no line to uncomment); it uses the host network, since SSDP discovery is multicast (`HTTP_PORT` in `.env` sets the port). DLNA together with Samba: `docker compose -f docker-compose.yml -f docker-compose.both.yml up -d --build`, also on the host network, so Samba uses the host's port 445 directly (`SMB_PORT` does not apply).
 - Native install: `scripts/install.sh --share dlna` skips Samba and system FUSE packages, the FUSE mount and `smb.conf` entirely. The Samba path uses the vendored `mfusepy.py` adapter with the system `fuse3` runtime; `scripts/install.sh --share both` installs both paths. Running it again with `both` after a `dlna` install adds the Samba/FUSE pieces it had skipped. `scripts/update.sh` keeps the kind chosen at install time.
+
+## Share access: guest or password
+
+The Samba share `[Spinema]` is read-only and opens without a password (guest), as most players expect. To ask for one instead, switch it to **password**: the player then logs in as the user `spinema` with the password you choose. The choice belongs to the system, not to the program: switch it with admin rights, at any time, without reinstalling.
+
+- Native install or `.deb`: `sudo spinema-share password` asks the password (run it again to change it), `sudo spinema-share guest` goes back, `spinema-share status` prints the current mode. `scripts/install.sh --share-access password` does it at install time; `update.sh`, a new `.deb` and `dpkg-reconfigure` keep the mode and the password.
+- Docker: `SMB_ACCESS=password` and `SMB_PASSWORD=...` in `.env` (anyone who can run `docker inspect` can read it).
+- Password mode adds a system user `spinema` without a login shell and a Samba user of the same name; guest mode removes the Samba user.
 
 ## Audio languages
 

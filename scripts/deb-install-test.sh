@@ -65,6 +65,17 @@ if [ "$mode" = recommends ]; then
     if testparm -s | grep -q '^\[Disks\]$'; then echo "old [Disks] share left" >&2; exit 1; fi
     [ "$(grep -cxF '# >>> spinema >>>' /etc/samba/smb.conf)" = 1 ]
     testparm -s --section-name Spinema --parameter-name path | grep -qx /srv/spinema
+    # share access (#235): guest by default, password kept across a reconfigure
+    [ "$(spinema-share status)" = guest ]
+    echo test-password | spinema-share password
+    dpkg-reconfigure spinema
+    [ "$(spinema-share status)" = password ]
+    testparm -s --section-name Spinema --parameter-name 'valid users' | grep -qx spinema
+    [ "$(grep -cxF '# >>> spinema >>>' /etc/samba/smb.conf)" = 1 ]
+    pdbedit -L | grep -q '^spinema:'
+    spinema-share guest
+    if pdbedit -L | grep -q '^spinema:'; then echo "Samba user left in guest mode" >&2; exit 1; fi
+    echo test-password | spinema-share password
     grep -qxF user_allow_other /etc/fuse.conf
     # loads libfuse3 through mfusepy and builds the adapter, without mounting
     python3 - "$app" <<'PY'
@@ -108,4 +119,5 @@ if [ "$mode" = recommends ]; then
 fi
 apt-get purge -y spinema
 if getent group spinema; then exit 1; fi
+if getent passwd spinema; then exit 1; fi
 echo "install test passed: $mode"
