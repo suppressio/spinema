@@ -24,9 +24,9 @@ Nothing is ripped or copied: the PC reads, decrypts and decodes the disc while y
 
 | Platform | How to install | Status |
 |---|---|---|
-| Debian or Ubuntu, amd64 | [Release package (`.deb`)](#install-on-debian-or-ubuntu) | Tested on Debian testing with real discs; the install also checked in clean Debian 13 and Ubuntu 24.04 containers |
+| Debian or Ubuntu, amd64 | [Release package (`.deb`)](#install-on-debian-or-ubuntu) | Tested on Debian testing with real discs (script install); the `.deb` installed by CI in clean Debian 13 and Ubuntu 24.04 containers |
 | Other Linux distributions | [Docker](docs/INSTALLATION.md#docker) | Tested on Debian testing with real discs |
-| Windows 11, 64-bit | [Installer](#install-on-windows) | In development for v1.8. Tested only in a Windows 11 virtual machine, with a real drive: 2D Blu-rays and a DVD |
+| Windows 11, 64-bit | [Installer](#install-on-windows) | In development for v1.8. Tested only in a Windows 11 virtual machine, with a real drive: a 2D Blu-ray (BD+) and a DVD |
 | macOS | — | Not supported yet |
 
 A personal project, made in spare time. Devices, players and discs tried so far: [docs/TESTED.md](docs/TESTED.md).
@@ -34,7 +34,7 @@ A personal project, made in spare time. Devices, players and discs tried so far:
 ## Requirements
 
 **To use it:**
-- **A Blu-ray drive** in the PC, internal or USB. It reads DVDs too.
+- **A Blu-ray drive** in the PC, internal or USB, to play discs. It reads DVDs too. ISO files, BDMV folders and MKV rips play without one.
 - **A PC** on one of the [platforms](#platforms) above, on the same network as the device you watch on. Decoding is CPU work: a recent multi-core desktop CPU is plenty (on the test PC, 3D decoding runs at ~9× real time). Low-power CPUs have not been tested.
 - **About 0.5 GB of free RAM** while a movie plays.
 - **A device with a player** that opens videos from a network share (SMB), or browses a DLNA/UPnP media server.
@@ -76,7 +76,7 @@ Commercial Blu-rays are encrypted with AACS, and some also with BD+; DVDs with C
    ```console
    sudo adduser "$USER" spinema
    ```
-3. Check that your user can read the drive: on Debian and Ubuntu, the `cdrom` group, usually already set for desktop users.
+3. Check that your user can read the drive: `ls -l /dev/sr0` shows the group that owns it, usually `cdrom`, and `groups` must list it (desktop users usually have it already).
 4. Put your keys in place ([Decryption](#decryption-bring-your-own-keys)).
 5. If `ufw` is active, let the share through, for example from `192.168.1.0/24`:
    ```console

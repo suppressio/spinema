@@ -25,7 +25,7 @@ For Debian or Ubuntu. [`scripts/install.sh`](../scripts/install.sh), run as your
    cd spinema
    ./scripts/install.sh
    ```
-2. Follow steps 2 to 6 of the [release package](../README.md#install-on-debian-or-ubuntu): the group, the drive, the keys, the firewall, the first start.
+2. Follow steps 3 to 6 of the [release package](../README.md#install-on-debian-or-ubuntu): the drive, the keys, the firewall, the first start. Step 2 does not apply: the `spinema` group comes with the package only.
 
 Options of the script:
 - `--share samba` (default): system `fuse3` for the vendored `mfusepy.py` adapter, and Samba for the network share.

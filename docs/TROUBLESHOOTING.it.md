@@ -9,7 +9,7 @@ Torna al [README](../README.it.md).
 ## I log del programma
 
 - **Il log del programma**: `~/.local/state/spinema/spinema.log` su Linux, `%LOCALAPPDATA%\spinema\spinema.log` su Windows, `docker compose logs` con Docker.
-- **Il log delle pipeline** (decodifica e codifica): `/tmp/bd3d-pipeline.log` su Linux, `%TEMP%\bd3d-pipeline.log` su Windows.
+- **Il log delle pipeline** (decodifica e codifica): `/tmp/bd3d-pipeline.log` su Linux, `%TEMP%\bd3d-pipeline.log` su Windows; con Docker resta dentro il container: `docker exec spinema cat /tmp/bd3d-pipeline.log`.
 
 ## Tutte le piattaforme
 

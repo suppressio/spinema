@@ -24,9 +24,9 @@ Niente rip e niente copie: il PC legge, decifra e decodifica il disco mentre gua
 
 | Piattaforma | Come installarlo | Stato |
 |---|---|---|
-| Debian o Ubuntu, amd64 | [Pacchetto della release (`.deb`)](#installare-su-debian-o-ubuntu) | Provato su Debian testing con dischi veri; l'installazione verificata anche in container puliti di Debian 13 e Ubuntu 24.04 |
+| Debian o Ubuntu, amd64 | [Pacchetto della release (`.deb`)](#installare-su-debian-o-ubuntu) | Provato su Debian testing con dischi veri (installazione da script); il `.deb` installato dalla CI in container puliti di Debian 13 e Ubuntu 24.04 |
 | Altre distribuzioni Linux | [Docker](docs/INSTALLATION.it.md#docker) | Provato su Debian testing con dischi veri |
-| Windows 11, 64 bit | [Installer](#installare-su-windows) | In sviluppo per la v1.8. Provato solo in una macchina virtuale Windows 11, con un lettore vero: Blu-ray 2D e un DVD |
+| Windows 11, 64 bit | [Installer](#installare-su-windows) | In sviluppo per la v1.8. Provato solo in una macchina virtuale Windows 11, con un lettore vero: un Blu-ray 2D (BD+) e un DVD |
 | macOS | — | Non ancora supportato |
 
 Un progetto personale, fatto nel tempo libero. Dispositivi, player e dischi provati finora: [docs/TESTED.it.md](docs/TESTED.it.md).
@@ -34,7 +34,7 @@ Un progetto personale, fatto nel tempo libero. Dispositivi, player e dischi prov
 ## Requisiti
 
 **Per usarlo:**
-- **Un lettore Blu-ray** nel PC, interno o USB. Legge anche i DVD.
+- **Un lettore Blu-ray** nel PC, interno o USB, per guardare i dischi. Legge anche i DVD. File ISO, cartelle BDMV e rip MKV si guardano anche senza.
 - **Un PC** con una delle [piattaforme](#piattaforme) qui sopra, sulla stessa rete del dispositivo su cui guardi. Decodificare è lavoro per la CPU: basta una CPU desktop recente con più core (sul PC di prova la decodifica 3D va a circa 9 volte il tempo reale). CPU a basso consumo non sono state provate.
 - **Circa 0,5 GB di RAM libera** mentre guardi un film.
 - **Un dispositivo con un player** che apra video da una cartella di rete (SMB), o che esplori un media server DLNA/UPnP.
@@ -76,7 +76,7 @@ I Blu-ray commerciali sono cifrati con AACS, alcuni anche con BD+; i DVD con CSS
    ```console
    sudo adduser "$USER" spinema
    ```
-3. Verifica che il tuo utente possa leggere il lettore: su Debian e Ubuntu, il gruppo `cdrom`, di solito già impostato per gli utenti desktop.
+3. Verifica che il tuo utente possa leggere il lettore: `ls -l /dev/sr0` mostra il gruppo che lo possiede, di solito `cdrom`, e `groups` deve elencarlo (gli utenti desktop di solito ce l'hanno già).
 4. Metti al loro posto le tue chiavi ([Decifratura](#decifratura-le-chiavi-le-porti-tu)).
 5. Se `ufw` è attivo, fai passare la condivisione, per esempio da `192.168.1.0/24`:
    ```console
