@@ -8,11 +8,13 @@ NSI = (ROOT / "scripts/windows/spinema-installer.nsi").read_text(encoding="utf-8
 BUILD = (ROOT / "scripts/build-windows-installer.sh").read_text(encoding="utf-8")
 SHARE_SECTION = NSI[NSI.index('Section "Share"') : NSI.index('Section "Firewall"')]
 UNINSTALL_SECTION = NSI[NSI.index('Section "Uninstall"') :]
+MAIN_SECTION = NSI[NSI.index('Section "Spinema" SecMain') : NSI.index('Section "WinFsp"')]
+DECRYPTION_PAGE = NSI[NSI.index("Function DecryptionPageCreate") : NSI.index('Section "Spinema"')]
 FIREWALL_SECTION = NSI[
     NSI.index('Section "Firewall" SecFirewall') : NSI.index('Section "Uninstall"')
 ]
-DEFINES = ("STAGE_DIR", "LAUNCHER", "SHARE_SCRIPT", "LICENSE_FILE", "WINFSP_MSI",
-           "VERSION", "OUT_FILE")
+DEFINES = ("STAGE_DIR", "LAUNCHER", "SHARE_SCRIPT", "GET_DVDCSS_SCRIPT", "LICENSE_FILE",
+           "WINFSP_MSI", "VERSION", "OUT_FILE")
 
 
 def test_required_defines_are_checked() -> None:
@@ -33,6 +35,69 @@ def test_launcher_and_share_tool_are_shipped() -> None:
     assert 'File "${LAUNCHER}"' in NSI
     assert 'SetOutPath "$INSTDIR\\tools"' in NSI
     assert 'File "${SHARE_SCRIPT}"' in NSI
+
+
+def test_libdvdcss_downloader_is_shipped_in_tools() -> None:
+    """libdvdcss is not shipped (same line as the .deb): the tool that gets it on
+    request is, next to the share tool."""
+    tools = MAIN_SECTION.index('SetOutPath "$INSTDIR\\tools"')
+    assert MAIN_SECTION.index('File "${GET_DVDCSS_SCRIPT}"') > tools
+    assert MAIN_SECTION.index('File "${GET_DVDCSS_SCRIPT}"') < MAIN_SECTION.index(
+        'SetOutPath "$INSTDIR"', tools)
+
+
+def test_shortcuts_needing_admin_are_flagged_run_as_administrator() -> None:
+    """NSIS (32-bit) has no CreateShortcut switch for it: the flag is the .lnk's
+    LinkFlags RunAsUser bit (0x2000, i.e. 0x20 in the byte at offset 0x15), set
+    by one macro after each shortcut whose program writes under HKLM or Program
+    Files (a non-elevated spinema-share.ps1 refuses; python.exe gets Access denied)."""
+    start = NSI.index("!macro SetRunAsAdminShortcut")
+    macro = NSI[start : NSI.index("!macroend", start)]
+    for instruction in ("FileSeek $9 0x15 SET", "FileReadByte $9 $8", "IntOp $8 $8 | 0x20",
+                        "FileWriteByte $9 $8"):
+        assert instruction in macro
+    assert NSI.count("FileWriteByte") == 1   # nobody else writes it
+    flagged = [
+        NSI[m.end() : NSI.index("\n", m.end())]
+        for m in re.finditer(r"!insertmacro SetRunAsAdminShortcut ", NSI)
+    ]
+    assert flagged == [
+        '"$SMPROGRAMS\\Spinema\\Spinema - share.lnk"',
+        '"$SMPROGRAMS\\Spinema\\Spinema - get libdvdcss.lnk"',
+    ]
+    for shortcut in ("Spinema - share.lnk", "Spinema - get libdvdcss.lnk"):
+        created = NSI.index(f'CreateShortcut "$SMPROGRAMS\\Spinema\\{shortcut}"')
+        assert created < NSI.index(f'SetRunAsAdminShortcut "$SMPROGRAMS\\Spinema\\{shortcut}"')
+
+
+def test_get_libdvdcss_shortcut_runs_the_downloader_with_the_embedded_python() -> None:
+    start = NSI.index('CreateShortcut "$SMPROGRAMS\\Spinema\\Spinema - get libdvdcss.lnk"')
+    shortcut = NSI[start : NSI.index("!insertmacro", start)]
+    assert '"$INSTDIR\\python\\python.exe"' in shortcut
+    assert "'\"$INSTDIR\\tools\\get-libdvdcss.py\"'" in shortcut
+
+
+def test_finish_page_offers_the_download_unchecked() -> None:
+    """MUI_FINISHPAGE_RUN, cleared by default: libdvdcss comes only when asked.
+    The installer is elevated, so the downloader gets no second UAC prompt."""
+    start = NSI.index("!define MUI_FINISHPAGE_RUN ")
+    finish = NSI[start : NSI.index("!insertmacro MUI_PAGE_FINISH")]
+    assert '!define MUI_FINISHPAGE_RUN "$INSTDIR\\python\\python.exe"' in finish
+    # the script's quotes are $\": MUI2 puts the parameters inside its own Exec "..."
+    assert (r"""!define MUI_FINISHPAGE_RUN_PARAMETERS '$\"$INSTDIR\tools\get-libdvdcss.py$\"'"""
+            in finish)
+    assert "!define MUI_FINISHPAGE_RUN_NOTCHECKED" in finish
+    assert ('!define MUI_FINISHPAGE_RUN_TEXT "Download libdvdcss now (encrypted DVDs)"'
+            in finish)
+
+
+def test_decryption_page_points_to_the_downloader() -> None:
+    """No more "put the DLL next to spinema.cmd" (it goes next to python.exe now);
+    the KEYDB sentence stays."""
+    assert "next to spinema.cmd" not in NSI
+    assert "%APPDATA%\\aacs\\KEYDB.cfg" in DECRYPTION_PAGE
+    assert "Spinema - get libdvdcss" in DECRYPTION_PAGE
+    assert "not included" in DECRYPTION_PAGE and "MSYS2" in DECRYPTION_PAGE
 
 
 def test_no_autostart() -> None:
@@ -95,6 +160,24 @@ def test_firewall_rule_for_dlna_on_the_private_profile() -> None:
     assert "${DLNA_PORT}" in FIREWALL_SECTION
     assert "!define DLNA_PORT 8201" in NSI
     assert 'name="${FIREWALL_RULE}"' in FIREWALL_SECTION
+
+
+def test_firewall_rules_name_the_program() -> None:
+    """A port-only rule still let Windows prompt about python.exe; the unanswered
+    prompt left Block rules that win over it (seen on the VM)."""
+    adds = [line for line in FIREWALL_SECTION.splitlines() if "add rule" in line]
+    assert len(adds) == 2
+    for line in adds:
+        assert 'program="$INSTDIR\\python\\python.exe"' in line
+        assert "profile=private" in line
+    assert "protocol=UDP localport=${SSDP_PORT}" in FIREWALL_SECTION
+    assert 'delete rule name="${FIREWALL_RULE_SSDP}"' in UNINSTALL_SECTION
+
+
+def test_shortcuts_for_every_user() -> None:
+    """Per machine: without it the shortcuts went to the installing admin's menu (VM)."""
+    assert NSI.count("SetShellVarContext all") == 2
+    assert "Function un.onInit" in NSI
 
 
 def test_uninstaller_removes_the_share_and_the_firewall_rule_but_not_the_files_first() -> None:

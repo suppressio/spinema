@@ -49,6 +49,7 @@ makensis \
     "-DSTAGE_DIR=$STAGE" \
     "-DLAUNCHER=$REPO_DIR/scripts/windows/spinema.cmd" \
     "-DSHARE_SCRIPT=$REPO_DIR/scripts/windows/spinema-share.ps1" \
+    "-DGET_DVDCSS_SCRIPT=$REPO_DIR/scripts/windows/get-libdvdcss.py" \
     "-DLICENSE_FILE=$REPO_DIR/LICENSE" \
     "-DWINFSP_MSI=$winfsp_msi" \
     "-DVERSION=$version" \
