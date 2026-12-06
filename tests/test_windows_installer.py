@@ -289,3 +289,13 @@ def test_share_page_keeps_the_choice_on_back() -> None:
     """Back then Next shows the page again: probed once, the choice and passwords kept."""
     assert "${If} $SharePageSeen != 1" in PAGE
     assert "${NSD_SetText} $hPw1 $SharePassword" in PAGE
+
+
+def test_the_choice_is_restored_only_once_made() -> None:
+    """Back without Next never runs the leave function: restoring then would check the
+    follow radio even where it is disabled (file sharing off), and follow then fails."""
+    start = NSI.index("Function ShareModePageLeave")
+    leave = NSI[start : NSI.index("Function DecryptionPageCreate")]
+    assert "StrCpy $ShareChosen 1" in leave
+    assert "${If} $ShareChosen == 1" in PAGE
+    assert "StrCpy $ShareChosen" not in PAGE
