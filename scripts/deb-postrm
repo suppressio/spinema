@@ -23,6 +23,11 @@ case "$1" in
         ;;
 esac
 
-if [ "$1" = purge ] && getent group spinema >/dev/null; then
-    groupdel spinema || true
+if [ "$1" = purge ]; then
+    # the password mode's users (spinema-share), before their group
+    if command -v pdbedit >/dev/null && pdbedit -L 2>/dev/null | cut -d: -f1 | grep -qx spinema; then
+        smbpasswd -x spinema >/dev/null || true
+    fi
+    if getent passwd spinema >/dev/null; then userdel spinema || true; fi
+    if getent group spinema >/dev/null; then groupdel spinema || true; fi
 fi

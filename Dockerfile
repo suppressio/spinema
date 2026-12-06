@@ -33,6 +33,7 @@ COPY loaders/ /loaders/
 COPY --from=version /version /app/version
 COPY docker/smb.conf /etc/samba/smb.conf
 COPY docker/entrypoint.sh /entrypoint.sh
+COPY scripts/spinema-share /usr/local/sbin/spinema-share
 # NVENC (optional): with the NVIDIA Container Toolkit the driver's encoder
 # library is mounted into the container; without it x264 (CPU) is used.
 ENV NVIDIA_DRIVER_CAPABILITIES=video,utility

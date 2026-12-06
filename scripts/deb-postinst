@@ -50,6 +50,8 @@ if [ ! -f "$smb_conf" ]; then
     echo "spinema: $smb_conf not found, [Spinema] share not added: run 'sudo dpkg-reconfigure spinema' once Samba is configured" >&2
     exit 0
 fi
+# how the share is opened (spinema-share) survives the block being rewritten
+access=$(SPINEMA_SMB_CONF="$smb_conf" /usr/sbin/spinema-share status)
 if grep -qF "$mark_begin" "$smb_conf"; then
     sed -i "/^${mark_begin}\$/,/^${mark_end}\$/d" "$smb_conf"
 fi
@@ -68,6 +70,11 @@ $mark_end
 SHARE
 
 testparm -s >/dev/null
+# the block above is the guest one; the password is already set, nothing is asked
+if [ "$access" = password ]; then
+    /usr/sbin/spinema-share password --keep </dev/null >/dev/null ||
+        echo "spinema: the share is open to guests again: run 'sudo spinema-share password'" >&2
+fi
 if [ -d /run/systemd/system ] && command -v deb-systemd-invoke >/dev/null; then
     deb-systemd-invoke reload smbd.service || true
 fi

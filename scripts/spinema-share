@@ -1,0 +1,107 @@
+#!/bin/sh
+# How other machines open the Samba share [Spinema] (#234, #235). Run as root.
+#
+#   spinema-share guest              no password (as before)
+#   spinema-share password           Samba user "spinema" with a password asked here
+#                                    (or one line on standard input); run it again
+#                                    to change the password
+#   spinema-share password --keep    the same, keeping the password already set, if any
+#   spinema-share status             prints guest, password or none
+#
+# Spinema itself runs as the normal user and never touches the share. Only the
+# [Spinema] section of smb.conf changes: its "guest ok" and "valid users" lines.
+# The password mode's user is a system user without a login shell.
+set -eu
+
+conf=${SPINEMA_SMB_CONF:-/etc/samba/smb.conf}
+user=spinema
+
+usage() { echo "Usage: spinema-share guest|password [--keep]|status" >&2; exit 2; }
+
+mode=${1:-}
+keep=
+case "$mode" in
+    guest|status) [ $# -eq 1 ] || usage ;;
+    password)
+        [ $# -le 2 ] || usage
+        if [ $# -eq 2 ]; then [ "$2" = --keep ] || usage; keep=1; fi ;;
+    *) usage ;;
+esac
+
+has_share() { grep -qi '^[[:space:]]*\[spinema\][[:space:]]*$' "$conf" 2>/dev/null; }
+
+current() {
+    has_share || { echo none; return; }
+    # the [Spinema] section, up to the next one
+    if awk '/^[[:space:]]*\[/ { inside = tolower($0) ~ /^[[:space:]]*\[spinema\][[:space:]]*$/ }
+            inside && tolower($0) ~ /^[[:space:]]*valid users[[:space:]]*=/ { found = 1 }
+            END { exit !found }' "$conf"; then
+        echo password
+    else
+        echo guest
+    fi
+}
+
+if [ "$mode" = status ]; then current; exit 0; fi
+
+[ "$(id -u)" -eq 0 ] || { echo "spinema-share: run it as root (sudo spinema-share $mode)" >&2; exit 1; }
+has_share || { echo "spinema-share: no [Spinema] share in $conf" >&2; exit 1; }
+
+# Rewrites the [Spinema] section's access lines ($1: the lines to put right after
+# its header), keeping every other line and section as it is.
+rewrite() {
+    tmp=$(mktemp "$conf.XXXXXX")
+    awk -v lines="$1" '
+        /^[[:space:]]*\[/ {
+            inside = tolower($0) ~ /^[[:space:]]*\[spinema\][[:space:]]*$/
+            print
+            if (inside) printf "%s", lines
+            next
+        }
+        inside && tolower($0) ~ /^[[:space:]]*(guest ok|valid users)[[:space:]]*=/ { next }
+        { print }' "$conf" > "$tmp"
+    chmod --reference="$conf" "$tmp" 2>/dev/null || chmod 644 "$tmp"
+    mv "$tmp" "$conf"
+}
+
+samba_user_exists() { pdbedit -L 2>/dev/null | cut -d: -f1 | grep -qx "$user"; }
+
+set_password() {
+    if [ -t 0 ]; then
+        echo "Password for the Samba user '$user' (the glasses log in with it):"
+        smbpasswd -a "$user"
+    else
+        IFS= read -r password || true
+        [ -n "$password" ] || { echo "spinema-share: no password on standard input" >&2; exit 1; }
+        printf '%s\n%s\n' "$password" "$password" | smbpasswd -a -s "$user" >/dev/null
+    fi
+    smbpasswd -e "$user" >/dev/null
+}
+
+case "$mode" in
+    guest)
+        rewrite "   guest ok = yes
+"
+        if samba_user_exists; then smbpasswd -x "$user" >/dev/null; fi
+        ;;
+    password)
+        if ! id "$user" >/dev/null 2>&1; then
+            # the .deb's group of the same name may already exist: join it, else make one
+            if getent group "$user" >/dev/null; then group="-g $user"; else group=-U; fi
+            # shellcheck disable=SC2086
+            useradd --system $group --no-create-home --home-dir /nonexistent \
+                --shell /usr/sbin/nologin --comment "Reads the Spinema share" "$user"
+        fi
+        if [ -z "$keep" ] || ! samba_user_exists; then set_password; fi
+        rewrite "   guest ok = no
+   valid users = $user
+"
+        ;;
+esac
+
+testparm -s "$conf" >/dev/null 2>&1 || { echo "spinema-share: $conf check failed: run 'testparm' to see why" >&2; exit 1; }
+# a running smbd rereads it; without systemd (Docker) smbd starts after this
+if [ -d /run/systemd/system ] && systemctl is-active --quiet smbd 2>/dev/null; then
+    systemctl reload smbd
+fi
+echo "spinema-share: [Spinema] is now $mode"

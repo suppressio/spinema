@@ -3,10 +3,12 @@
 # sudo only where needed. Safe to run again (it skips what is already done;
 # e.g. re-running with --share both after --share dlna adds Samba and FUSE).
 #
-# Usage: install.sh [--share samba|dlna|both]   (default: samba)
+# Usage: install.sh [--share samba|dlna|both] [--share-access guest|password]
 #   samba (default): Samba only, as before.
 #   dlna: skips the FUSE/Samba packages, the FUSE mount and smb.conf.
 #   both: installs everything.
+#   --share-access: how the Samba share is opened (default: as it is, else guest);
+#     password asks it once; change it later with  sudo spinema-share password
 #
 # What it changes on the system (undo with scripts/uninstall.sh):
 #   - apt packages: ffmpeg python3 libbluray libaacs libbdplus libdvdread
@@ -14,10 +16,13 @@
 #                   fuse3 samba
 #   - /opt/spinema                edge264 decoder + the program
 #   - /usr/local/bin/spinema      command to start it
+#   - /usr/local/sbin/spinema-share  switches the share between guest and password
+#                                 (--share samba/both); password mode adds the
+#                                 system user and Samba user spinema
 #   - /srv/spinema                plain folder; spinema creates and mounts Disks
 #                                 inside it itself (--share samba/both)
 #   - /etc/fuse.conf              enables user_allow_other (--share samba/both)
-#   - /etc/samba/smb.conf         adds the read-only guest share [Spinema] (--share samba/both)
+#   - /etc/samba/smb.conf         adds the read-only share [Spinema] (--share samba/both)
 set -euo pipefail
 
 PREFIX=/opt/spinema
@@ -31,17 +36,26 @@ REPO_DIR=$(cd "$(dirname "$0")/.." && pwd)
 ME=$(id -un)
 
 SHARE=samba
+ACCESS=
+USAGE="Usage: $0 [--share samba|dlna|both] [--share-access guest|password]"
 while [ $# -gt 0 ]; do
     case "$1" in
-        --share) [ $# -ge 2 ] || { echo "Usage: $0 [--share samba|dlna|both]"; exit 1; }
+        --share) [ $# -ge 2 ] || { echo "$USAGE"; exit 1; }
                  SHARE="$2"; shift 2 ;;
         --share=*) SHARE="${1#--share=}"; shift ;;
-        *) echo "Usage: $0 [--share samba|dlna|both]"; exit 1 ;;
+        --share-access) [ $# -ge 2 ] || { echo "$USAGE"; exit 1; }
+                 ACCESS="$2"; shift 2 ;;
+        --share-access=*) ACCESS="${1#--share-access=}"; shift ;;
+        *) echo "$USAGE"; exit 1 ;;
     esac
 done
 case "$SHARE" in
     samba|dlna|both) ;;
     *) echo "--share must be samba, dlna or both (got: $SHARE)"; exit 1 ;;
+esac
+case "$ACCESS" in
+    ''|guest|password) ;;
+    *) echo "--share-access must be guest or password (got: $ACCESS)"; exit 1 ;;
 esac
 
 step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
@@ -157,6 +171,12 @@ step "5/5 Samba share [Spinema]"
 if [ "$SHARE" = dlna ]; then
     echo "skipped (--share dlna: Samba not needed)"
 else
+    # no --share-access: keep how the share was opened (update.sh re-runs this script)
+    if [ -z "$ACCESS" ]; then
+        ACCESS=$(SPINEMA_SMB_CONF=/etc/samba/smb.conf sh "$REPO_DIR/scripts/spinema-share" status)
+        [ "$ACCESS" != none ] || ACCESS=guest
+    fi
+    sudo install -m 755 "$REPO_DIR/scripts/spinema-share" /usr/local/sbin/spinema-share
     if grep -qF "$MARK_BEGIN" /etc/samba/smb.conf; then
         sudo sed -i "/^${MARK_BEGIN}\$/,/^${MARK_END}\$/d" /etc/samba/smb.conf
     fi
@@ -173,8 +193,14 @@ $MARK_BEGIN
 $MARK_END
 SHARE
     testparm -s >/dev/null 2>&1 || { echo "smb.conf check failed: run 'testparm' to see why"; exit 1; }
+    # the block above is the guest one; password asks only when none is set yet
+    if [ "$ACCESS" = password ]; then
+        sudo /usr/local/sbin/spinema-share password --keep
+    else
+        sudo /usr/local/sbin/spinema-share guest >/dev/null
+    fi
     sudo systemctl restart smbd 2>/dev/null || sudo service smbd restart
-    echo "Samba share [Spinema] active"
+    echo "Samba share [Spinema] active ($ACCESS)"
 fi
 
 # Firewall: only suggest, never open ports on our own

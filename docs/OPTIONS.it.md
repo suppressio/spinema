@@ -24,6 +24,7 @@ Le impostazioni predefinite funzionano: questa pagina serve solo se vuoi cambiar
 | [Encoder video](#encoder-video) | `ENCODER` | `--encoder auto\|nvenc\|vaapi\|x264` | `auto` (NVENC, poi VAAPI, poi x264) |
 | [Condivisione via Samba, DLNA, o entrambe](#dlnaupnp-invece-di-samba) | `SHARE` | `--share samba\|dlna\|both` | `samba` |
 | [Porta DLNA/HTTP](#dlnaupnp-invece-di-samba) | `HTTP_PORT` | `--http-port` | `8201` |
+| [Accesso alla condivisione: ospite o password](#accesso-alla-condivisione-ospite-o-password) | `SMB_ACCESS`, `SMB_PASSWORD` | `install.sh --share-access`, `sudo spinema-share` | ospite |
 | [Titoli episodi online](#ricerca-online-degli-episodi) | `LOOKUP=on\|off` | `--lookup` | spento |
 | Punto di montaggio | — | `--mount` | `/srv/spinema/Disks`; Windows: `C:\Program Files\Spinema\share\Disks` |
 | [File di log del programma](#log) | — | `--log percorso` o `none` | `~/.local/state/spinema/spinema.log` |
@@ -97,6 +98,14 @@ spinema --share dlna --audio-lang ita,eng /dev/sr0
 - Il salto funziona come su SMB: un byte del file corrisponde sempre a un secondo preciso del film, quindi un salto riavvia la pipeline da lì, che il player legga via SMB o via HTTP.
 - Docker, solo DLNA: `docker compose -f docker-compose.yml -f docker-compose.dlna.yml up -d --build` — niente Samba, niente FUSE, niente porta 445 (il lettore indicato da `DRIVE` in `.env` viene passato da solo, nessuna riga da decommentare); usa la rete dell'host, perché la scoperta SSDP è multicast (la porta si imposta con `HTTP_PORT` in `.env`). DLNA insieme a Samba: `docker compose -f docker-compose.yml -f docker-compose.both.yml up -d --build`, anche questo sulla rete dell'host, quindi Samba usa direttamente la porta 445 dell'host (`SMB_PORT` non vale).
 - Installazione nativa: `scripts/install.sh --share dlna` salta del tutto Samba e i pacchetti FUSE di sistema, il mount FUSE e `smb.conf`. Il percorso Samba usa l'adapter vendored `mfusepy.py` con il runtime di sistema `fuse3`; `scripts/install.sh --share both` installa entrambi i percorsi. Rilanciarlo con `both` dopo un'installazione `dlna` aggiunge le parti Samba/FUSE che aveva saltato. `scripts/update.sh` mantiene il tipo scelto all'installazione.
+
+## Accesso alla condivisione: ospite o password
+
+La condivisione Samba `[Spinema]` è in sola lettura e si apre senza password (ospite), come si aspetta la maggior parte dei player. Per chiederne una, passala a **password**: il player entra allora come utente `spinema` con la password che scegli. La scelta è del sistema, non del programma: si cambia con i diritti di amministratore, in qualsiasi momento, senza reinstallare.
+
+- Installazione nativa o `.deb`: `sudo spinema-share password` chiede la password (rilancialo per cambiarla), `sudo spinema-share guest` torna indietro, `spinema-share status` dice la modalità attuale. `scripts/install.sh --share-access password` lo fa già all'installazione; `update.sh`, un nuovo `.deb` e `dpkg-reconfigure` mantengono modalità e password.
+- Docker: `SMB_ACCESS=password` e `SMB_PASSWORD=...` in `.env` (chi può lanciare `docker inspect` può leggerla).
+- La modalità password aggiunge un utente di sistema `spinema` senza shell di login e un utente Samba con lo stesso nome; la modalità ospite toglie l'utente Samba.
 
 ## Lingue audio
 
