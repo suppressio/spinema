@@ -162,25 +162,23 @@ Function ShareModePageCreate
   ${NSD_CreatePassword} 180u 82u 80u 12u ""
   Pop $hPw2
 
-  ${NSD_CreateLabel} 0 100u 100% 18u \
+  ${NSD_CreateLabel} 0 98u 100% 26u \
     "The two changes also turn file sharing on (private networks). In every case \\PC\Spinema is read only and Spinema's media server (DLNA) is allowed through the firewall on private networks."
   Pop $0
-  ${NSD_CreateLink} 0 122u 60% 10u "What this changes, and how to undo it"
+  ${NSD_CreateLink} 0 126u 50% 10u "What this changes, and how to undo it"
   Pop $0
   ${NSD_OnClick} $0 ShareModeOpenDoc
-  ${NSD_CreateLabel} 62% 122u 38% 10u "Later: Spinema - share (Start menu)"
+  ${NSD_CreateLabel} 50% 126u 50% 10u "Change it later: Start menu, Spinema - share"
   Pop $0
 
-  ; follow needs file sharing on; a PC set up by Spinema before shows that choice
+  ; follow needs file sharing on. Guest is never preselected: it changes the whole
+  ; PC, so it is chosen on purpose; password is, where Spinema already uses it.
+  ${WordFind} $R3 "$\r" "+1" $R3
   ${If} $R2 != "on"
     EnableWindow $hRadioFollow 0
-    StrCpy $R3 "password"
-  ${EndIf}
-  ${WordFind} $R3 "$\r" "+1" $R3
-  ${If} $R3 == "password"
     ${NSD_Check} $hRadioPassword
-  ${ElseIf} $R3 == "guest"
-    ${NSD_Check} $hRadioGuest
+  ${ElseIf} $R3 == "password"
+    ${NSD_Check} $hRadioPassword
   ${Else}
     ${NSD_Check} $hRadioFollow
   ${EndIf}
