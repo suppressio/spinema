@@ -250,6 +250,27 @@ scripts/build-windows-files.sh              # dist/windows/Spinema/, downloads k
 
 GitHub runs it in `debian:trixie` (`.github/workflows/windows-files.yml`) on every pull request that touches it, and keeps the tree as the `spinema-windows-files` artifact. Checked for #231 on the Windows 11 VM: with that tree in `C:\Program Files\Spinema` and no other setup, `--dump-structure` on Predator 2 (AACS + BD+) worked and read the volume label.
 
+## Windows: the installer
+
+`scripts/build-windows-installer.sh` wraps `scripts/build-windows-files.sh`'s tree into an NSIS installer (`scripts/windows/spinema-installer.nsi`), compiled with `makensis` on Linux:
+
+```bash
+sudo apt install gcc-mingw-w64-x86-64-win32 gcc-mingw-w64-x86-64-posix make git meson ninja-build curl xz-utils zstd unzip nsis
+scripts/build-windows-installer.sh          # dist/windows/spinema-installer.exe
+```
+
+Per machine, as admin (`RequestExecutionLevel admin`). What it installs in `C:\Program Files\Spinema`, beyond the tree above:
+
+- `spinema.cmd` (`scripts/windows/spinema.cmd`): puts `bin\` first on `PATH` and runs `python\python.exe src\bd3d_fs.py`. A Start menu shortcut runs it with no arguments: every drive found, shared over SMB, the same default as `scripts/install.sh` on Linux. No autostart (same choice as Linux).
+- the WinFsp MSI (pinned with its sha256, like everything in `scripts/build-windows-files.sh`), installed silently (`msiexec /quiet`) only when `HKLM\SOFTWARE\WinFsp\InstallDir` is missing — the same registry key `mfusepy.py` itself reads to find WinFsp.
+- `tools\spinema-share.ps1` (#234, #236) and `share\` (Modify for `BUILTIN\Users`, `icacls ... *S-1-5-32-545:(OI)(CI)M`: Spinema mounts `Disks` there itself). A page of the installer asks guest or password; the choice reaches the tool through the 64-bit PowerShell (`$WINDIR\sysnative\WindowsPowerShell\v1.0\powershell.exe`, never the 32-bit one NSIS itself runs under: no `LocalAccounts` module there, and its `HKLM\SOFTWARE` is `WOW6432Node`). A password is written to a temp file and piped in (`< file`, not on the command line, where Task Manager's command-line column would show it), the file deleted right after.
+- an inbound firewall rule (`netsh advfirewall firewall add rule ... profile=private`) for the DLNA server's port (`--http-port`, default 8201/TCP): added before Spinema ever listens on it, so that no prompt (and no silently-created Block rule on a cancelled one, see *Windows port* in `docs/RESEARCH.md`) can appear.
+- a last page naming where the AACS key database goes (`%APPDATA%\aacs\KEYDB.cfg`) and that libdvdcss is not shipped (same choice as the `.deb`); the Windows source to point users to is still open (#231/#233).
+
+The uninstaller calls `spinema-share.ps1 remove` (undoes the guest/password change) and deletes the firewall rule before it removes `HKLM\SOFTWARE\Spinema`, where the tool keeps what it must undo; then the files, the shortcut and the registry's uninstall entry. WinFsp itself is left installed (other software may use it).
+
+GitHub runs the build in `debian:trixie` (`.github/workflows/windows-installer.yml`) on every pull request that touches it, and keeps `spinema-installer.exe` as the `spinema-windows-installer` artifact. Installing it, reading a disc and reaching the share/DLNA from another machine need the Windows 11 VM (#232's *Done when*); not yet checked there.
+
 ---
 
 ## Releases
