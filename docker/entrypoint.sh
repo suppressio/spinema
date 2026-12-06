@@ -9,7 +9,8 @@ case "$share" in samba|both)
         guest) spinema-share guest ;;
         password)
             [ -n "$SMB_PASSWORD" ] || { echo "SMB_ACCESS=password needs SMB_PASSWORD" >&2; exit 1; }
-            printf '%s\n' "$SMB_PASSWORD" | spinema-share password ;;
+            printf '%s\n' "$SMB_PASSWORD" | spinema-share password
+            unset SMB_PASSWORD ;;
         *) echo "SMB_ACCESS must be guest or password (got: $SMB_ACCESS)" >&2; exit 1 ;;
     esac
     smbd --foreground --no-process-group & ;;

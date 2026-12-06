@@ -177,6 +177,12 @@ else
         [ "$ACCESS" != none ] || ACCESS=guest
     fi
     sudo install -m 755 "$REPO_DIR/scripts/spinema-share" /usr/local/sbin/spinema-share
+    # written in its mode from the start, so a failure never opens it to guests
+    if [ "$ACCESS" = password ]; then
+        access_lines=$'   guest ok = no\n   valid users = spinema'
+    else
+        access_lines="   guest ok = yes"
+    fi
     if grep -qF "$MARK_BEGIN" /etc/samba/smb.conf; then
         sudo sed -i "/^${MARK_BEGIN}\$/,/^${MARK_END}\$/d" /etc/samba/smb.conf
     fi
@@ -187,13 +193,13 @@ $MARK_BEGIN
    path = $BASE
    comment = Blu-ray and DVD, played on the fly
    read only = yes
-   guest ok = yes
+$access_lines
    browseable = yes
    force user = $ME
 $MARK_END
 SHARE
     testparm -s >/dev/null 2>&1 || { echo "smb.conf check failed: run 'testparm' to see why"; exit 1; }
-    # the block above is the guest one; password asks only when none is set yet
+    # the Samba user: password asks only when none is set yet; guest removes it
     if [ "$ACCESS" = password ]; then
         sudo /usr/local/sbin/spinema-share password --keep
     else

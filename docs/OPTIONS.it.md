@@ -103,7 +103,7 @@ spinema --share dlna --audio-lang ita,eng /dev/sr0
 
 La condivisione Samba `[Spinema]` è in sola lettura e si apre senza password (ospite), come si aspetta la maggior parte dei player. Per chiederne una, passala a **password**: il player entra allora come utente `spinema` con la password che scegli. La scelta è del sistema, non del programma: si cambia con i diritti di amministratore, in qualsiasi momento, senza reinstallare.
 
-- Installazione nativa o `.deb`: `sudo spinema-share password` chiede la password (rilancialo per cambiarla), `sudo spinema-share guest` torna indietro, `spinema-share status` dice la modalità attuale. `scripts/install.sh --share-access password` lo fa già all'installazione; `update.sh`, un nuovo `.deb` e `dpkg-reconfigure` mantengono modalità e password.
+- Installazione nativa o `.deb`: `sudo spinema-share password` chiede la password (rilancialo per cambiarla), `sudo spinema-share guest` torna indietro, `sudo spinema-share status` dice la modalità attuale. `scripts/install.sh --share-access password` lo fa già all'installazione; `update.sh`, un nuovo `.deb` e `dpkg-reconfigure` mantengono modalità e password.
 - Docker: `SMB_ACCESS=password` e `SMB_PASSWORD=...` in `.env` (chi può lanciare `docker inspect` può leggerla).
 - La modalità password aggiunge un utente di sistema `spinema` senza shell di login e un utente Samba con lo stesso nome; la modalità ospite toglie l'utente Samba.
 

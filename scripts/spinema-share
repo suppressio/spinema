@@ -51,6 +51,7 @@ has_share || { echo "spinema-share: no [Spinema] share in $conf" >&2; exit 1; }
 # its header), keeping every other line and section as it is.
 rewrite() {
     tmp=$(mktemp "$conf.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
     awk -v lines="$1" '
         /^[[:space:]]*\[/ {
             inside = tolower($0) ~ /^[[:space:]]*\[spinema\][[:space:]]*$/
@@ -61,7 +62,9 @@ rewrite() {
         inside && tolower($0) ~ /^[[:space:]]*(guest ok|valid users)[[:space:]]*=/ { next }
         { print }' "$conf" > "$tmp"
     chmod --reference="$conf" "$tmp" 2>/dev/null || chmod 644 "$tmp"
+    chown --reference="$conf" "$tmp" 2>/dev/null || true
     mv "$tmp" "$conf"
+    trap - EXIT
 }
 
 samba_user_exists() { pdbedit -L 2>/dev/null | cut -d: -f1 | grep -qx "$user"; }
@@ -86,10 +89,8 @@ case "$mode" in
         ;;
     password)
         if ! id "$user" >/dev/null 2>&1; then
-            # the .deb's group of the same name may already exist: join it, else make one
-            if getent group "$user" >/dev/null; then group="-g $user"; else group=-U; fi
-            # shellcheck disable=SC2086
-            useradd --system $group --no-create-home --home-dir /nonexistent \
+            # nogroup: not the .deb's group spinema, which can write /srv/spinema
+            useradd --system --gid nogroup --no-create-home --home-dir /nonexistent \
                 --shell /usr/sbin/nologin --comment "Reads the Spinema share" "$user"
         fi
         if [ -z "$keep" ] || ! samba_user_exists; then set_password; fi
