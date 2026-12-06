@@ -12,8 +12,8 @@
 ;                                                      Disks inside it (osplatform.py)
 ; plus: the WinFsp MSI, silently, when missing (checked the way mfusepy itself finds
 ; WinFsp: HKLM\SOFTWARE\WinFsp\InstallDir); the SMB share (its own page: keep the PC's
-; sharing as it is, or switch the whole PC to guest or password); an inbound firewall rule for the DLNA server (TCP 8201, private
-; profile), so that a cancelled prompt cannot leave a Block rule (docs/RESEARCH.md,
+; sharing as it is, or switch the whole PC to guest or password); two inbound firewall rules for the DLNA server, bound to
+; python.exe (TCP 8201 and UDP 1900, private profile), so that a cancelled prompt cannot leave a Block rule (docs/RESEARCH.md,
 ; "Windows port" section); a Start menu folder, no autostart (same choice as Linux).
 ; libdvdcss is not shipped, like the Debian package: the Start menu's "Spinema - get
 ; libdvdcss" and a box on the finish page run tools\get-libdvdcss.py, which downloads

@@ -36,8 +36,10 @@ In ogni caso la condivisione è in sola lettura, e il media server di Spinema (D
 
 ## Aggiornare
 
-Esegui l'installer della versione nuova: sostituisce il programma e rimette le regole del firewall. La sua pagina *Network share* parte dalla scelta che corrisponde al PC com'è adesso. Se i dispositivi entrano come `spinema`, tieni *Password protected sharing* e scrivi di nuovo la password (la stessa o una nuova): *Keep this PC's sharing* toglierebbe l'utente `spinema`. Prima ferma Spinema (chiudi la sua finestra).
+Prima ferma Spinema (chiudi la sua finestra), poi esegui l'installer della versione nuova: sostituisce il programma e rimette le regole del firewall. La sua pagina *Network share* parte dalla scelta che corrisponde al PC com'è adesso. Se i dispositivi entrano come `spinema`, tieni *Change the whole PC to password protected sharing* e scrivi di nuovo la password (la stessa o una nuova): *Keep this PC's sharing as it is* toglierebbe l'utente `spinema`.
 
 ## Disinstallare
 
 Il disinstallatore rimuove la condivisione, l'utente `spinema` e le regole del firewall. Le impostazioni di condivisione del PC restano come sono: se Spinema le aveva cambiate, le elenca e chiede se rimetterle com'erano prima di Spinema (predefinito: no). Una disinstallazione silenziosa (`/S`) non le cambia mai.
+
+Restano sul PC anche: WinFsp (può servire ad altri programmi; se non serve, toglilo da *Impostazioni → App*), le tue chiavi in `%APPDATA%\aacs\` e `%APPDATA%\bdplus\`, e il log in `%LOCALAPPDATA%\spinema\`.

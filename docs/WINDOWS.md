@@ -36,8 +36,10 @@ In every case the share is read only, and Spinema's media server (DLNA, TCP 8201
 
 ## Updating
 
-Run the installer of the new version: it replaces the program and puts back the firewall rules. Its *Network share* page starts from the choice that matches the PC as it is now. If the devices log in as `spinema`, keep *Password protected sharing* and type the password again (the same or a new one): *Keep this PC's sharing* would remove the user `spinema`. Stop Spinema first (close its window).
+Stop Spinema first (close its window), then run the installer of the new version: it replaces the program and puts back the firewall rules. Its *Network share* page starts from the choice that matches the PC as it is now. If the devices log in as `spinema`, keep *Change the whole PC to password protected sharing* and type the password again (the same or a new one): *Keep this PC's sharing as it is* would remove the user `spinema`.
 
 ## Uninstalling
 
 The uninstaller removes the share, the user `spinema` and the firewall rules. The PC's sharing settings stay as they are: if Spinema had changed them, it lists the changes and asks whether to put them back as they were before Spinema (default: no). A silent uninstall (`/S`) never changes them.
+
+Also left on the PC: WinFsp (other software may use it; remove it from *Settings → Apps* if nothing does), your keys in `%APPDATA%\aacs\` and `%APPDATA%\bdplus\`, and the log in `%LOCALAPPDATA%\spinema\`.
