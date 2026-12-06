@@ -208,3 +208,15 @@ def test_build_script_requires_makensis_and_pins_winfsp() -> None:
 def test_build_script_passes_every_required_define() -> None:
     for name in DEFINES:
         assert f"-D{name}=" in BUILD
+
+
+def test_uninstall_keeps_the_firewall_rules_until_the_share_is_gone() -> None:
+    """An uninstall that aborts on the share keeps the rules (no prompt, no Block rule)."""
+    share = UNINSTALL_SECTION.index('spinema-share.ps1" remove')
+    assert UNINSTALL_SECTION.index("delete rule") > share
+
+
+def test_uninstall_deletes_the_64_bit_key() -> None:
+    """spinema-share.ps1 writes HKLM\\SOFTWARE\\Spinema from the 64-bit PowerShell."""
+    delete = UNINSTALL_SECTION.index('DeleteRegKey HKLM "SOFTWARE\\Spinema"')
+    assert UNINSTALL_SECTION.rindex("SetRegView 64", 0, delete) < delete

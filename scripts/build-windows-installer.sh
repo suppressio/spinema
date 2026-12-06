@@ -10,6 +10,9 @@ set -euo pipefail
 
 REPO_DIR=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${1:-"$REPO_DIR/dist/windows"}
+# absolute: makensis resolves a relative path from the .nsi's folder, not from here
+mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd)
 CACHE=${CACHE:-"${XDG_CACHE_HOME:-$HOME/.cache}/spinema-windows"}
 STAGE="$OUT/Spinema"
 

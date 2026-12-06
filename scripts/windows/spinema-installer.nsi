@@ -287,11 +287,6 @@ Function un.onInit
 FunctionEnd
 
 Section "Uninstall"
-  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="${FIREWALL_RULE}"'
-  Pop $0
-  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="${FIREWALL_RULE_SSDP}"'
-  Pop $0
-
   ; spinema-share.ps1 keeps what it must undo (Guest enabled, the network-logon
   ; deny entry removed) under HKLM\SOFTWARE\Spinema: "remove" first, then the key
   ; goes (#236's note on #232) - only on success, or that record is lost and
@@ -299,11 +294,22 @@ Section "Uninstall"
   nsExec::ExecToLog '${POWERSHELL} -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\tools\spinema-share.ps1" remove'
   Pop $0
   ${If} $0 == 0
+    ; the 64-bit view: the tool runs in the 64-bit PowerShell, NSIS is 32-bit and
+    ; would otherwise delete WOW6432Node\Spinema, leaving the real key behind
+    SetRegView 64
     DeleteRegKey HKLM "SOFTWARE\Spinema"
+    SetRegView default
   ${Else}
     MessageBox MB_OK "Removing the share failed (exit code $0). Run $INSTDIR\tools\spinema-share.ps1 remove by hand (as administrator), then uninstall again."
     Abort
   ${EndIf}
+
+  ; after the share: an uninstall aborted above keeps Spinema with its rules, or
+  ; the next DLNA start would prompt again and leave Block rules
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="${FIREWALL_RULE}"'
+  Pop $0
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="${FIREWALL_RULE_SSDP}"'
+  Pop $0
 
   RMDir /r "$INSTDIR\python"   ; with libdvdcss-2.dll, if the user got it
   RMDir /r "$INSTDIR\src"
