@@ -57,6 +57,7 @@ Var ShareMode
 Var SharePassword
 Var SharePasswordConfirm
 Var SharePageSeen
+Var ShareChosen
 Var PcMode
 Var PcFiles
 Var SpinemaMode
@@ -187,8 +188,8 @@ Function ShareModePageCreate
   ${If} $R2 != "on"
     EnableWindow $hRadioFollow 0
   ${EndIf}
-  ${If} $SharePageSeen == 1
-    ; back on this page: the choice made, and the passwords typed
+  ${If} $ShareChosen == 1
+    ; back on this page after Next: the choice made, and the passwords typed
     ${NSD_SetText} $hPw1 $SharePassword
     ${NSD_SetText} $hPw2 $SharePasswordConfirm
     ${If} $ShareMode == "password"
@@ -230,6 +231,7 @@ Function ShareModePageLeave
   ${Else}
     StrCpy $ShareMode "follow"
   ${EndIf}
+  StrCpy $ShareChosen 1
 FunctionEnd
 
 Function DecryptionPageCreate
