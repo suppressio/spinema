@@ -213,10 +213,16 @@ def test_build_script_passes_every_required_define() -> None:
 def test_uninstall_keeps_the_firewall_rules_until_the_share_is_gone() -> None:
     """An uninstall that aborts on the share keeps the rules (no prompt, no Block rule)."""
     share = UNINSTALL_SECTION.index('spinema-share.ps1" remove')
-    assert UNINSTALL_SECTION.index("delete rule") > share
+    deletes = [i for i in range(len(UNINSTALL_SECTION))
+               if UNINSTALL_SECTION.startswith("delete rule", i)]
+    assert len(deletes) == 2
+    assert all(i > share for i in deletes)
 
 
 def test_uninstall_deletes_the_64_bit_key() -> None:
     """spinema-share.ps1 writes HKLM\\SOFTWARE\\Spinema from the 64-bit PowerShell."""
     delete = UNINSTALL_SECTION.index('DeleteRegKey HKLM "SOFTWARE\\Spinema"')
-    assert UNINSTALL_SECTION.rindex("SetRegView 64", 0, delete) < delete
+    assert "SetRegView 64" in UNINSTALL_SECTION[:delete]
+    # back to the 32-bit view before the uninstall entry, which the 32-bit setup wrote there
+    after = UNINSTALL_SECTION[delete:]
+    assert after.index("SetRegView default") < after.index("CurrentVersion\\Uninstall\\Spinema")
