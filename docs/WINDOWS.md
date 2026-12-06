@@ -2,7 +2,7 @@
 
 # Spinema on Windows
 
-> User guide, current (Windows installer, in development for v1.8): what the installer changes on the PC to share the discs on your network, how to change it back, updating and uninstalling. Installing and starting Spinema: the [README](../README.md#windows). The installer's *Network share* page links here.
+> User guide, current (Windows installer, in development for v1.8): what the installer changes on the PC to share the discs on your network, how to change it back, updating and uninstalling. Installing and starting Spinema: the [README](../README.md#install-on-windows). The installer's *Network share* page links here.
 
 Back to the [README](../README.md).
 

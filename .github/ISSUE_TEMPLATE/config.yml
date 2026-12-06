@@ -2,7 +2,7 @@ blank_issues_enabled: false
 contact_links:
   - name: Ideas and requests
     url: https://github.com/suppressio/spinema/discussions/categories/ideas
-    about: A feature you would like? Check the ROADMAP, then propose it in Discussions.
+    about: A feature you would like? Check the milestones (github.com/suppressio/spinema/milestones), then propose it in Discussions.
   - name: Questions
     url: https://github.com/suppressio/spinema/discussions/categories/q-a
     about: How do I...? Ask in Discussions.

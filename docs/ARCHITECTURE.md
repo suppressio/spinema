@@ -6,6 +6,25 @@
 
 Back to the [README](../README.md).
 
+## The problem: MVC
+
+A 3D Blu-ray does not contain two videos side by side. It stores the 3D as **MVC** (H.264 _Multiview Video Coding_): a normal 2D video for the left eye plus a "dependent view" with the differences for the right eye. XR glasses and almost every 3D player want **SBS** (side-by-side: both eyes in one frame), and practically nothing outside dedicated Blu-ray players decodes MVC: Android and its players cannot, and FFmpeg silently drops the dependent view. The usual answer is to rip and convert every movie to SBS: hours of work and 10-20 GB for each movie. Spinema decodes the MVC while you watch instead:
+
+```
+3D Blu-ray in the drive (or an ISO / BDMV folder / MKV rip)
+        │  libbluray + libaacs: read and decrypt on the fly
+        ▼
+   base + dependent view ─► edge264 (MVC → SBS 3840×1080) ─► encoder (NVENC, VAAPI or x264) + audio
+        │
+        ▼
+   "ITA - movie - 3D SBS.ts"  a virtual file in an SMB share (it does not exist on disk)
+        │   Wi-Fi
+        ▼
+   Glasses / headset: player ► network share ► Spinema ► Disks ► movie   → 3D, pause, seek
+```
+
+## The parts
+
 - **Reading the disc.** libbluray reads the disc (or ISO/BDMV) and decrypts it through libaacs or MakeMKV's libmmbd (`src/bluray.py`, a small ctypes binding). The movie is the longest playlist whose clips all have an MVC dependent view (`src/bdmv.py` reads playlists and clip info).
 - **Both views.** The `.ssif` file of a 3D clip interleaves base (PID 0x1011) and dependent (0x1012) view in extents. `src/ssif_demux.py` pairs the two PES packets of each frame on their DTS and writes them as Annex B for edge264. It drops the Blu-ray delimiter, filler and end-of-sequence NAL units, as MakeMKV does. libbluray older than 1.4 cannot open `.ssif` files, so the same bytes are rebuilt from the two `.m2ts` files.
 - **edge264-mvc** decodes both views and writes them side by side (`edge264mvc_test -O`). FFmpeg alone cannot: it drops the dependent view.

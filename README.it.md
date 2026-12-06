@@ -2,270 +2,156 @@
 
 # Spinema
 
-Blu-ray e DVD su ogni schermo di casa, 3D compreso, da un PC Linux o Windows.
+Spinema porta i dischi del lettore Blu-ray del tuo PC su ogni schermo di casa. Metti un Blu-ray o un DVD nel lettore di un PC Linux o Windows, e il suo film compare in rete come un normale file video che una TV, un tablet, un telefono, degli occhiali XR o un visore VR possono riprodurre. I Blu-ray 3D diventano 3D affiancato per occhiali XR e visori VR.
 
-#### _Metti un disco nel lettore del PC e guardalo su qualunque dispositivo di casa: TV, tablet, telefono, occhiali XR. Il PC legge, decifra e decodifica il disco al volo e lo serve in rete locale come un normale file video. I Blu-ray 3D diventano 3D affiancato vero per gli occhiali XR (VITURE & co.). Niente rip, niente conversione, niente spazio su disco._
+Niente rip e niente copie: il PC legge, decifra e decodifica il disco mentre guardi, e lo serve via SMB (una cartella di rete) o DLNA. Le chiavi di decifratura non sono incluse: le porti tu ([Decifratura](#decifratura-le-chiavi-le-porti-tu)).
 
-***Nota:*** _Qualsiasi player capace di aprire video da una cartella di rete (SMB), o di esplorare invece un media server DLNA/UPnP ([docs/OPTIONS.it.md](docs/OPTIONS.it.md#dlnaupnp-invece-di-samba)), dovrebbe funzionare; per il 3D deve anche mostrare il video affiancato. Dispositivi, player e dischi provati finora, con una guida per ciascuno: [**docs/TESTED.it.md**](docs/TESTED.it.md)._
+![Il VITURE 3D Player apre la cartella condivisa: un file per ogni lingua audio, con e senza sottotitoli italiani](docs/screenshots/viture-3d-player.png)
 
-![Il 3D Player VITURE apre la cartella condivisa: un file per lingua audio, con e senza sottotitoli italiani](docs/screenshots/viture-3d-player.png)
-
----
-
-## Il problema
-
-Un Blu-ray 3D non contiene due video affiancati. Il 3D è registrato in **MVC** (H.264 _Multiview Video Coding_): un normale video 2D per l'occhio sinistro più una "vista dipendente" con le differenze per l'occhio destro.
-
-- Gli occhiali XR, e quasi tutti i player 3D, vogliono l'**SBS**, _side-by-side_: i due occhi affiancati nello stesso fotogramma.
-- In pratica **l'MVC non lo decodifica quasi nessuno**, a parte i lettori Blu-ray dedicati. Android e i suoi player non ci riescono, e FFmpeg scarta in silenzio la vista dipendente: il risultato è 2D.
-- La soluzione solita è **copiare e convertire** ogni film in SBS: ore di lavoro e 10-20 GB per film.
-
-## L'idea
-
-Il PC legge il disco e decodifica l'MVC **mentre guardi**, e manda il risultato agli occhiali come se fosse un normalissimo file SBS.
-
-```
-Blu-ray 3D nel lettore (oppure un ISO / una cartella BDMV / un rip MKV)
-        │  libbluray + libaacs: lettura e decifratura al volo
-        ▼
-   vista base + dipendente ─► edge264 (MVC → SBS 3840×1080) ─► encoder (NVENC, VAAPI o x264) + audio
-        │
-        ▼
-   "ITA - film - 3D SBS.ts"  file virtuale in una cartella condivisa SMB (su disco non esiste)
-        │   Wi-Fi
-        ▼
-   Occhiali / visore: player ► cartella di rete ► Spinema ► Disks ► film   → 3D, pausa, seek
-```
+## Cosa fa
 
 - **Inserisci il disco, compare il film.** Circa 15 secondi dopo la chiusura dello sportello il file compare nella cartella condivisa, con il nome del disco; togli il disco e sparisce.
-- **Blu-ray 3D, Blu-ray 2D e DVD.** Stesso funzionamento per tutti: i dischi 3D finiscono nella cartella `Blu-ray 3D/`, i Blu-ray 2D in `Blu-ray/`, i DVD in `DVD/`.
-- **Serie TV.** Un Blu-ray con più episodi nomina ognuno `S01E05 - Serie.ts`, nell'ordine del "play all", con la stagione letta dal nome del disco ([dettagli](docs/OPTIONS.it.md#serie-tv)); `--lookup` chiede online a [TheDiscDB](https://thediscdb.com) quale titolo di un Blu-ray o DVD è il film, un episodio o un extra, e dà a ognuno il suo titolo vero ([dettagli](docs/OPTIONS.it.md#ricerca-online-degli-episodi)).
-- **Qualunque dispositivo di casa.** Una TV, un tablet o un telefono con un player che apre le cartelle di rete riproduce Blu-ray e DVD; per i file 3D serve un player che mostri il 3D affiancato (occhiali XR, visori VR). Più dispositivi possono guardare insieme, anche lo stesso disco in due lingue.
-- **Non si scrive niente su disco.** Il file `.ts` risulta di circa 22 GB ma non occupa spazio: ogni pezzo viene prodotto nel momento in cui il player lo legge.
-- **Il seek funziona.** Il file ha bitrate costante, quindi ogni byte corrisponde a un secondo preciso del film. Quando il player salta, il PC riprende a leggere il disco da lì (qualche secondo: il lettore ottico deve riposizionarsi).
-- **I player vedono un file normale.** Niente app particolari sul player: interfaccia, pausa, seek e riconoscimento del 3D sono quelli del player — sulla condivisione SMB per default, oppure su un media server DLNA/UPnP ([`--share dlna`](docs/OPTIONS.it.md#dlnaupnp-invece-di-samba), per i player che ne esplorano uno invece di aprire una cartella).
+- **Blu-ray 3D, Blu-ray 2D e DVD**, ogni tipo nella sua cartella: `Blu-ray 3D/`, `Blu-ray/`, `DVD/`. Funzionano anche file ISO, cartelle BDMV o VIDEO_TS e rip MKV.
+- **I player vedono un file normale.** Nessuna app da installare sul dispositivo: il suo player apre il file dalla cartella di rete, oppure esplora Spinema come media server DLNA ([`--share dlna`](docs/OPTIONS.it.md#dlnaupnp-invece-di-samba)). Più dispositivi possono guardare insieme.
+- **Il seek funziona.** Un salto nel player fa ripartire la lettura del disco da quel punto, in pochi secondi (il lettore ottico deve spostarsi).
+- **Le tue lingue.** Un file per ogni lingua audio, più le versioni con i sottotitoli disegnati nell'immagine.
+- **Serie TV.** Un Blu-ray con più episodi dà un file per episodio, `S01E05 - Serie.ts` ([dettagli](docs/OPTIONS.it.md#serie-tv)); `--lookup` dà a ognuno il suo titolo vero da [TheDiscDB](https://thediscdb.com) ([dettagli](docs/OPTIONS.it.md#ricerca-online-degli-episodi)).
+- **Non si scrive niente su disco.** Il file risulta di circa 22 GB ma non occupa spazio: ogni pezzo viene prodotto nel momento in cui il player lo legge.
 
-Tutte le procedure descritte sono un compromesso ragionato tra il "manuale" e il guidato. È uno dei modi possibili per farlo.
+**Perché il 3D ne ha bisogno.** Un Blu-ray 3D registra il 3D in MVC: un'immagine 2D per l'occhio sinistro più le differenze per il destro. Gli occhiali XR e i player 3D vogliono video affiancato (SBS), e in pratica fuori da un lettore Blu-ray l'MVC non lo decodifica nessuno: FFmpeg scarta la seconda vista e dà il 2D. La soluzione solita è copiare e convertire ogni film. Spinema decodifica l'MVC con [edge264-mvc](https://github.com/jens-duttke/edge264-mvc) mentre guardi e serve 3D affiancato pieno (3840×1080). Come funziona: [docs/ARCHITECTURE.it.md](docs/ARCHITECTURE.it.md).
+
+## Piattaforme
+
+| Piattaforma | Come installarlo | Stato |
+|---|---|---|
+| Debian o Ubuntu, amd64 | [Pacchetto della release (`.deb`)](#installare-su-debian-o-ubuntu) | Provato su Debian testing con dischi veri; l'installazione verificata anche in container puliti di Debian 13 e Ubuntu 24.04 |
+| Altre distribuzioni Linux | [Docker](docs/INSTALLATION.it.md#docker) | Provato su Debian testing con dischi veri |
+| Windows 11, 64 bit | [Installer](#installare-su-windows) | In sviluppo per la v1.8. Provato solo in una macchina virtuale Windows 11, con un lettore vero: Blu-ray 2D e un DVD |
+| macOS | — | Non ancora supportato |
+
+Un progetto personale, fatto nel tempo libero. Dispositivi, player e dischi provati finora: [docs/TESTED.it.md](docs/TESTED.it.md).
 
 ## Requisiti
 
-#### Hardware
-- **Un lettore Blu-ray** nel PC (interno o USB), che legge anche i DVD. Su Linux di solito si chiama `/dev/sr0` (se ce n'è più di uno, `lsblk -d -o NAME,MODEL | grep sr` dice qual è quale); su Windows è una lettera di unità, come `E:`.
-- **Un PC** con Linux, o Windows 11 a 64 bit, sulla stessa rete degli occhiali. Decodificare l'MVC è lavoro per la CPU: basta una CPU desktop recente con più core (sul PC di prova la decodifica va a circa 9 volte il tempo reale). CPU a basso consumo non sono state provate.
-- **Facoltativa: una GPU NVIDIA o Intel**, per codificare con NVENC o VAAPI (su Windows solo NVENC, non ancora provato lì). Senza, il video viene codificato dalla CPU con x264 (sulla stessa CPU comunque circa 6 volte il tempo reale).
-- **Occhiali XR + un player** che apra video da una cartella di rete SMB e riproduca il 3D SBS ([quelli provati](docs/TESTED.it.md)).
-- **RAM**: circa 0,5 GB liberi mentre guardi un film. Su disco non si scrive nulla: la pipeline prepara in memoria fino a circa 256 MB in anticipo sul player e ne tiene circa 190 già letti per i piccoli salti indietro, più 16 MB (inizio e fine) per ogni file aperto.
-- **Un buon Wi-Fi** (consigliati i 5 GHz): 15 Mbit/s per il 2D, 24 Mbit/s per il 3D, meno con le copie in `Light/`, fino a 32 / 44 Mbit/s per quelle opzionali in `Heavy/` (vedi [Rete e qualità](docs/OPTIONS.it.md#rete-e-qualità)).
+**Per usarlo:**
+- **Un lettore Blu-ray** nel PC, interno o USB. Legge anche i DVD.
+- **Un PC** con una delle [piattaforme](#piattaforme) qui sopra, sulla stessa rete del dispositivo su cui guardi. Decodificare è lavoro per la CPU: basta una CPU desktop recente con più core (sul PC di prova la decodifica 3D va a circa 9 volte il tempo reale). CPU a basso consumo non sono state provate.
+- **Circa 0,5 GB di RAM libera** mentre guardi un film.
+- **Un dispositivo con un player** che apra video da una cartella di rete (SMB), o che esplori un media server DLNA/UPnP.
+- **Una rete abbastanza veloce**: 15 Mbit/s per il 2D, 24 Mbit/s per il 3D, meno con le copie in `Light/`. In Wi-Fi sono consigliati i 5 GHz ([Rete e qualità](docs/OPTIONS.it.md#rete-e-qualità)).
+- **Le tue chiavi** per i dischi commerciali: vedi [Decifratura](#decifratura-le-chiavi-le-porti-tu).
 
-#### Decifratura: le chiavi le porti tu
-I Blu-ray commerciali sono cifrati (AACS, alcuni anche BD+). Il progetto **non fornisce e non scarica chiavi**; usa quello che hai, in quest'ordine:
-1. **libaacs + `KEYDB.cfg`**: tutto open source. Metti un database di chiavi in `~/.config/aacs/KEYDB.cfg` (con Docker: nella cartella indicata come `AACS_DIR`; su Windows: `%APPDATA%\aacs\KEYDB.cfg`).
-2. **MakeMKV**, se installato (su Windows, nella sua cartella predefinita) e attivo: la sua libreria `libmmbd` decifra l'AACS al posto di libaacs. Dopo averlo installato, apri MakeMKV una volta e fai partire il periodo di prova di 30 giorni, oppure inserisci una chiave di registrazione (*Help → Register*; la chiave beta gratuita è sul [forum di MakeMKV](https://forum.makemkv.com/forum/viewtopic.php?t=1053)): fino ad allora `libmmbd` non decifra niente, anche se MakeMKV è installato.
-3. Gli **ISO / le cartelle BDMV non cifrati** non richiedono chiavi.
+**Per il 3D:** un player che mostri il 3D affiancato, come degli occhiali XR o un visore VR ([quelli provati](docs/TESTED.it.md)).
 
-**I dischi con BD+** (una minoranza, usciti fino al 2017 circa) sono decifrati da **libaacs + libbdplus**, open source. libbdplus ha bisogno di due cose che fornisci tu, in `~/.config/bdplus/` (con Docker: nella cartella indicata come `BDPLUS_DIR`; su Windows: `%APPDATA%\bdplus\`): `vm0/`, la sua configurazione, e `convtab/`, le tabelle di conversione precalcolate dei dischi (un archivio della comunità copre praticamente tutti i dischi BD+). Dove trovarle: la [pagina Blu-ray dell'ArchWiki](https://wiki.archlinux.org/title/Blu-ray) e il thread a cui rimanda ([copia archiviata](https://web.archive.org/web/20260910011411/https://forum.doom9.org/showthread.php?t=176924)). Un disco BD+ senza la sua tabella viene saltato, e il log lo dice. MakeMKV per il BD+ non viene usato: questi dischi li apre, ma dopo ogni salto nel film l'immagine si rovina.
+**Facoltativa:** una GPU che codifichi il video, lasciando la CPU alla decodifica. Senza, codifica la CPU con x264 (comunque circa 6 volte il tempo reale sul PC di prova).
 
-I DVD (CSS) vengono decifrati da **libdvdcss**, che installi tu: su Debian/Ubuntu `sudo apt install libdvd-pkg && sudo dpkg-reconfigure libdvd-pkg` (Debian: sezione `contrib`). Non è nell'immagine Docker; in `docker-compose.yml` c'è una riga commentata per usare quella del sistema. Su Windows la scarica *Spinema - get libdvdcss* nel menu Start, quando lo scegli tu (vedi [Windows](#windows)).
+| GPU | Linux | Windows |
+|---|---|---|
+| NVIDIA (NVENC) | Provata | Non ancora provata |
+| Intel (VAAPI) | Provata su una Intel UHD Graphics 600 | Non disponibile |
+
+## Decifratura: le chiavi le porti tu
+
+I Blu-ray commerciali sono cifrati con AACS, alcuni anche con BD+; i DVD con CSS. Spinema **non fornisce e non scarica chiavi**: usa quello che metti sul PC. File ISO e cartelle BDMV non cifrati non richiedono niente.
+
+| Cosa | Serve per | Linux | Docker | Windows |
+|---|---|---|---|---|
+| `KEYDB.cfg`, un database di chiavi AACS per libaacs | Blu-ray | `~/.config/aacs/KEYDB.cfg` | la cartella indicata come `AACS_DIR` | `%APPDATA%\aacs\KEYDB.cfg` |
+| `vm0/` e `convtab/` per libbdplus | Blu-ray con BD+ | `~/.config/bdplus/` | la cartella indicata come `BDPLUS_DIR` | `%APPDATA%\bdplus\` |
+| libdvdcss | DVD cifrati | `sudo apt install libdvd-pkg && sudo dpkg-reconfigure libdvd-pkg` (Debian: sezione `contrib`) | non è nell'immagine; in `docker-compose.yml` c'è una riga commentata per usare quella del sistema | *Spinema - get libdvdcss* nel menu Start |
+| MakeMKV, facoltativo | Blu-ray che libaacs non apre | installato e attivato | non è nell'immagine | installato nella sua cartella predefinita e attivato |
+
+- **libaacs** viene provato per primo; **MakeMKV** solo per un disco che libaacs non decifra. Dopo averlo installato, apri MakeMKV una volta e fai partire il periodo di prova di 30 giorni, oppure inserisci una chiave di registrazione (*Help → Register*; la chiave beta gratuita è sul [forum di MakeMKV](https://forum.makemkv.com/forum/viewtopic.php?t=1053)): fino ad allora non decifra niente.
+- **I dischi con BD+** (una minoranza, usciti fino al 2017 circa) sono decifrati da libaacs con libbdplus, mai con MakeMKV: MakeMKV li apre, ma dopo ogni salto nel film l'immagine si rovina. `vm0/` è la configurazione di libbdplus, `convtab/` le tabelle di conversione precalcolate dei dischi; un archivio della comunità copre praticamente tutti i dischi BD+. Dove trovarle: la [pagina Blu-ray dell'ArchWiki](https://wiki.archlinux.org/title/Blu-ray) e il thread a cui rimanda ([copia archiviata](https://web.archive.org/web/20260910011411/https://forum.doom9.org/showthread.php?t=176924)). Un disco BD+ senza la sua tabella viene saltato, e il log lo dice.
 
 > ⚖️ In molti paesi (Italia e gran parte dell'UE compresi) aggirare una protezione anticopia non è consentito, nemmeno per una copia privata. Verifica le regole del tuo paese.
 
-#### Software sul PC
-- Su Linux, un sistema **Debian/Ubuntu** (altre distribuzioni: [Docker](#docker)); su Windows niente: l'[installer](#windows) porta tutto, WinFsp compreso (fa la parte di FUSE). Tutto il resto lo installa il progetto:
-  - [edge264-mvc](https://github.com/jens-duttke/edge264-mvc): l'unico decoder open source della vista dipendente MVC;
-  - libbluray, libaacs, libbdplus (Blu-ray), libdvdread (DVD), FFmpeg, Samba (la cartella di rete) e FUSE tramite l'adapter vendored `mfusepy.py` (Samba e FUSE non servono con `--share dlna`).
+## Installare su Debian o Ubuntu
 
----
+1. Scarica il `.deb` dalle [release](https://github.com/suppressio/spinema/releases) e installalo. apt installa quello che serve al programma (FFmpeg, libbluray, libaacs, libdvdread, Samba...); edge264 è dentro il pacchetto. Se manca libdvdcss, l'installazione dice come procurarla.
+   ```console
+   sudo apt install ./spinema_<versione>_amd64.deb
+   ```
+2. Aggiungi il tuo utente al gruppo `spinema`, per poter leggere i file montati, poi esci e rientra nella sessione:
+   ```console
+   sudo adduser "$USER" spinema
+   ```
+3. Verifica che il tuo utente possa leggere il lettore: su Debian e Ubuntu, il gruppo `cdrom`, di solito già impostato per gli utenti desktop.
+4. Metti al loro posto le tue chiavi ([Decifratura](#decifratura-le-chiavi-le-porti-tu)).
+5. Se `ufw` è attivo, fai passare la condivisione, per esempio da `192.168.1.0/24`:
+   ```console
+   sudo ufw allow from 192.168.1.0/24 to any port 445 proto tcp
+   ```
+6. Avvialo, con le lingue che vuoi:
+   ```console
+   spinema --audio-lang ita,eng --subs ita,eng
+   ```
+   Funziona se il log mostra una riga `watching /dev/sr0: insert a disc` per ogni lettore e `mounted on /srv/spinema/Disks`. Si ferma con `Ctrl+C`.
 
-## Passo 1 — Installazione
+La cartella condivisa si apre agli ospiti, senza password; per chiederne una: [Accesso alla condivisione](docs/OPTIONS.it.md#accesso-alla-condivisione-ospite-o-password). Altri modi di installarlo su Linux (uno script da una copia del progetto, Docker) e le porte DLNA per il firewall: [docs/INSTALLATION.it.md](docs/INSTALLATION.it.md).
 
-Su Debian o Ubuntu, dal pacchetto della release:
+## Installare su Windows
 
-- [ ] Scarica il `.deb` per il tuo sistema dalle [release](https://github.com/suppressio/spinema/releases), poi installalo:
-```console
-sudo apt install ./spinema_<versione>_amd64.deb
-```
-apt installa quello che serve al programma (FFmpeg, libbluray, libaacs, libdvdread...); edge264 è dentro il pacchetto. Le chiavi e libdvdcss sono tuoi: vedi [Decifratura](#decifratura-le-chiavi-le-porti-tu); se manca libdvdcss, l'installazione dice come procurarla.
-- [ ] Aggiungi il tuo utente al gruppo del pacchetto per poter leggere i file montati; esci e rientra nella sessione perché la modifica abbia effetto:
-```console
-sudo adduser "$USER" spinema
-```
+1. Scarica `spinema-installer.exe` dalle [release](https://github.com/suppressio/spinema/releases) (dalla v1.8) ed eseguilo. Non è firmato, quindi Windows può avvisare prima di eseguirlo; chiede i diritti di amministratore.
+2. Nella pagina *Network share* scegli come gli altri dispositivi raggiungono la cartella condivisa. Ogni scelta espone in qualche modo il PC sulla tua rete, e due cambiano la condivisione di tutto il PC: leggi [docs/WINDOWS.it.md](docs/WINDOWS.it.md) prima di scegliere.
+3. Nell'ultima pagina spunta *Download libdvdcss now* se vuoi guardare DVD cifrati (puoi farlo anche dopo dal menu Start: *Spinema - get libdvdcss*).
+4. Metti le tue chiavi in `%APPDATA%\aacs\` e `%APPDATA%\bdplus\` ([Decifratura](#decifratura-le-chiavi-le-porti-tu)).
+5. Avvia **Spinema** dal menu Start. Si apre una finestra console: funziona se il log mostra una riga `watching <unità>: insert a disc` per ogni lettore e `mounted on C:\Program Files\Spinema\share\Disks`. Chiudi la finestra, o premi `Ctrl+C`, per fermarlo.
 
-- [ ] Il tuo utente deve poter leggere il lettore (su Debian/Ubuntu: il gruppo `cdrom`, di solito già assegnato agli utenti desktop).
-- [ ] Se `ufw` è attivo, consenti la condivisione nel firewall, per esempio:
-```console
-sudo ufw allow from 192.168.1.0/24 to any port 445 proto tcp
-```
-- [ ] Avvialo quando vuoi guardare qualcosa:
-```console
-spinema --audio-lang ita,eng --subs ita,eng /dev/sr0
-```
-Quando inserisci un disco compaiono i suoi file; ogni riga `pipeline from` è il player che parte o salta:
-```
-11:23:59 spinema v1.0.0
-11:24:00 video encoder: nvenc
-11:24:00 watching /dev/sr0: insert a disc
-11:24:00 mounted on /srv/spinema/Disks — Ctrl+C to unmount
-11:24:00 /dev/sr0: disc inserted, opening it
-11:24:00 + Blu-ray 3D/ITA - Tron - Legacy 3D - 3D SBS.ts  (125 min, 24.0 Mbit/s, audio 0x1102 ita dts, forced subtitles ita)
-11:24:00 + Blu-ray 3D/ITAsubITA - Tron - Legacy 3D - 3D SBS.ts  (125 min, 24.0 Mbit/s, audio 0x1102 ita dts, subtitles ita)
-11:24:00 + Blu-ray 3D/ENG - Tron - Legacy 3D - 3D SBS.ts  (125 min, 24.0 Mbit/s, audio 0x1100 eng dts-hd ma, forced subtitles eng)
-...
-11:30:24 Blu-ray 3D/Light/ITA - Tron - Legacy 3D - 3D SBS.ts: pipeline from 0.0s (requested 0.0s, offset 0)
-11:30:35 Blu-ray 3D/Light/ITA - Tron - Legacy 3D - 3D SBS.ts: pipeline from 1634.8s (requested 1635.3s, offset 2043548532)
-```
-Si ferma con `Ctrl+C`. Aggiornare e disinstallare: [più sotto](#aggiornare-e-disinstallare).
-
-### Windows
-
-- [ ] Scarica `spinema-installer.exe` dalle [release](https://github.com/suppressio/spinema/releases) ed eseguilo. Non è firmato, quindi Windows può avvisare prima di eseguirlo; chiede i diritti di amministratore.
-- [ ] La pagina *Network share* mostra come questo PC condivide le cartelle adesso e ti fa scegliere se lasciarlo così o cambiarlo. Ogni scelta espone in qualche modo il PC sulla tua rete: leggi [**docs/WINDOWS.it.md**](docs/WINDOWS.it.md) prima di scegliere.
-- [ ] Metti le tue chiavi in `%APPDATA%\aacs\` e `%APPDATA%\bdplus\` (vedi [Decifratura](#decifratura-le-chiavi-le-porti-tu)). Per i DVD cifrati spunta *Download libdvdcss now* nell'ultima pagina, oppure più tardi avvia *Spinema - get libdvdcss* dal menu Start.
-- [ ] Avvia **Spinema** dal menu Start quando vuoi guardare qualcosa: si apre una finestra console con lo stesso log che su Linux; chiudila, o premi `Ctrl+C`, per fermarlo. Con delle opzioni, da una console: `"C:\Program Files\Spinema\spinema.cmd" --audio-lang ita,eng --subs ita,eng E:`.
-
-L'installer installa anche [WinFsp](https://winfsp.dev) se manca, e fa passare il media server di Spinema dal firewall di Windows sulle reti private; il media server (DLNA) parte solo se avvii Spinema con `--share dlna` o `--share both` ([dettagli](docs/OPTIONS.it.md#dlnaupnp-invece-di-samba)). Cambiare la condivisione più tardi, aggiornare e disinstallare: [docs/WINDOWS.it.md](docs/WINDOWS.it.md).
-
-### Altri modi di installarlo
-
-#### Script nativo (da una copia del progetto)
-
-Per una copia di lavoro del progetto, o per seguire la versione in sviluppo. [`scripts/install.sh`](scripts/install.sh), avviato come utente normale, installa i pacchetti, compila edge264, installa il comando e aggiunge a Samba la condivisione `[Spinema]` in sola lettura, aperta agli ospiti o [con password](docs/OPTIONS.it.md#accesso-alla-condivisione-ospite-o-password) (`--share-access`) (Debian/Ubuntu):
-```console
-git clone https://github.com/suppressio/spinema.git
-cd spinema
-./scripts/install.sh
+L'installer installa anche [WinFsp](https://winfsp.dev) se manca, e fa passare il server DLNA di Spinema dal firewall di Windows sulle reti private. Per avviarlo con delle opzioni, usa una console (Prompt dei comandi):
+```bat
+"C:\Program Files\Spinema\spinema.cmd" --audio-lang ita,eng --subs ita,eng
 ```
 
-`scripts/install.sh --share dlna` salta del tutto Samba e FUSE e configura invece [DLNA/UPnP](docs/OPTIONS.it.md#dlnaupnp-invece-di-samba); `--share samba` installa `fuse3` di sistema per l'adapter vendored `mfusepy.py` e Samba per la condivisione di rete, mentre `--share both` installa entrambi i percorsi (default: `samba`).
+## Guardare un disco
 
-#### Docker
+1. Inserisci il disco e aspetta circa 15 secondi. Il log elenca i file che aggiunge, per esempio `+ Blu-ray 3D/ITA - Tron - Legacy 3D - 3D SBS.ts`.
+2. Sulla TV, sugli occhiali o sul visore apri la cartella di rete del PC, **Spinema**. Molti player la trovano sotto "rete locale"; altrimenti aggiungi l'indirizzo IP del PC (`hostname -I` su Linux, `ipconfig` su Windows). Su Linux entra come ospite, oppure come `spinema` con la password se ne hai scelta una; su Windows dipende dalla condivisione del PC ([docs/WINDOWS.it.md](docs/WINDOWS.it.md)).
+3. Apri la cartella **Disks** (se sembra vuota, torna indietro e rientra). C'è un file per ogni lingua audio, più le versioni con i sottotitoli (`ITAsubENG - ...`: audio italiano, sottotitoli inglesi). In `Light/` ci sono gli stessi film a un bitrate più basso, per il Wi-Fi debole.
+   ```
+   Disks/
+   ├── Blu-ray 3D/
+   │   ├── ITA - Tron - Legacy 3D - 3D SBS.ts
+   │   ├── ITAsubENG - Tron - Legacy 3D - 3D SBS.ts
+   │   ├── ENG - Tron - Legacy 3D - 3D SBS.ts
+   │   └── Light/ ...
+   ├── Blu-ray/
+   │   ├── ITA - Ready Player One.ts
+   │   └── Light/ ...
+   └── DVD/
+       ├── ITA - Back To The Future.ts
+       └── Light/ ...
+   ```
+4. Apri un file. I file 3D sono affiancati pieni, un'immagine 1920×1080 intera per occhio: se il player non passa al 3D da solo, scegli la sua modalità 3D affiancata (SBS).
 
-Per le altre distribuzioni, o se preferisci non toccare il sistema: Samba, FUSE di sistema e le librerie stanno nel container; l'adapter Python FUSE è vendored nell'immagine. MakeMKV non è nell'immagine (solo libaacs + il tuo KEYDB).
-
-- [ ] Scarica il progetto:
-```console
-git clone https://github.com/suppressio/spinema.git
-cd spinema
-```
-- [ ] Crea le impostazioni:
-```console
-cp .env.example .env
-```
-- [ ] Modifica `.env`:
-  - `DRIVE=/dev/sr0` per tenere d'occhio il lettore Blu-ray; in `docker-compose.yml` togli il commento alla riga `- /dev/sr0` sotto `devices`;
-  - `AACS_DIR` = la cartella che contiene il tuo `KEYDB.cfg`;
-  - `BDPLUS_DIR` = la cartella con `vm0/` e `convtab/` per i dischi BD+ (vedi [Decifratura](#decifratura-le-chiavi-le-porti-tu); lasciala com'è se non li hai);
-  - `MOVIES_DIR` = una cartella con ISO, cartelle BDMV o rip MKV (può essere vuota se usi solo il lettore);
-  - `AUDIO_LANG` e `SUBS` = le lingue audio e dei sottotitoli che vuoi, per esempio `ita,eng` (il resto: [docs/OPTIONS.it.md](docs/OPTIONS.it.md)).
-- [ ] Costruisci e avvia. La prima volta ci vuole qualche minuto, perché compila edge264 per la tua CPU:
-```console
-docker compose up -d --build
-```
-- [ ] Inserisci un disco (Blu-ray 3D o 2D, DVD) e guarda il log:
-```console
-docker compose logs -f
-```
-```
-watching /dev/sr0: insert a disc
-/dev/sr0: disc inserted, opening it
-+ Blu-ray 3D/ITA - Tron - Legacy 3D - 3D SBS.ts  (125 min, 24.0 Mbit/s, audio 0x1102 ita dts)
-```
-
-Per fermarlo: `docker compose down`. Aggiornare e disinstallare: [più sotto](#aggiornare-e-disinstallare).
-
-##### GPU NVIDIA (facoltativo)
-Installa il [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), poi avvia con entrambi i file compose:
-```console
-docker compose -f docker-compose.yml -f docker-compose.nvidia.yml up -d --build
-```
-Nel log deve comparire `video encoder: nvenc`.
-> ✅ Provata con un Blu-ray 2D e uno 3D (RTX 3070 Ti): 10 minuti di riproduzione continua ciascuno, NVENC attivo nel container.
-
-##### GPU Intel / VAAPI (facoltativo)
-Imposta `RENDER_GID` in `.env` con il gruppo `render` dell'host (`getent group render | cut -d: -f3`), poi avvia con entrambi i file compose:
-```console
-docker compose -f docker-compose.yml -f docker-compose.vaapi.yml up -d --build
-```
-Nel log deve comparire `video encoder: vaapi (/dev/dri/renderD...)`. Su una macchina con sia una GPU Intel che NVIDIA, ogni `/dev/dri/renderD*` viene provato con un vero encode di prova e si tiene il primo che funziona (quello NVIDIA non codifica via VAAPI). `--encoder auto` (predefinito) preferisce NVENC quando c'è anche quella; per forzare VAAPI: `ENCODER=vaapi`.
-> ⚠️ Non ancora validata su hardware reale (niente GPU Intel sul mio PC).
-
-##### 💩 happens: porta 445 già occupata
-Se sul PC gira già Samba, il container non può prendere la porta 445. I player di telefoni e occhiali di solito parlano solo con la 445. Quindi mentre guardi il film ferma il Samba del sistema (`sudo systemctl stop smbd`), oppure installa il pacchetto della release, che aggiunge una condivisione al Samba che hai già.
-
-### Aggiornare e disinstallare
-
-**Aggiornare**, quando esce una versione nuova (vedi [Releases](https://github.com/suppressio/spinema/releases)); `spinema --version` dice quale hai:
-- pacchetto della release: scarica il nuovo `.deb` e installalo con `sudo apt install ./spinema_<versione>_amd64.deb`;
-- strada nativa: `./scripts/update.sh` nella cartella del progetto. Scarica l'ultima versione e copia il programma in `/opt/spinema`; ripete tutto `install.sh` solo quando serve (è cambiato edge264, non c'è nulla di installato, o la condivisione Samba è ancora su `/srv/bd3d`). Alla fine scrive "Updated from vX to vY" e l'elenco delle modifiche. Se il programma è acceso, fermalo e riavvialo.
-- Docker: `git pull && docker compose up -d --build`;
-- Windows: vedi [docs/WINDOWS.it.md](docs/WINDOWS.it.md#aggiornare).
-
-**La condivisione si è spostata su `\\PC\Spinema\Disks`** (era `\\PC\Disks`): punta lì il tuo player una volta aggiornato. `update.sh`, il `postinst` del `.deb` e l'immagine Docker spostano da soli la condivisione Samba e il punto di montaggio, eliminando il vecchio `/srv/bd3d`. Con l'installazione nativa, se vieni dalla v1.6.0 o precedenti, esegui `./scripts/update.sh` **due volte**: la prima è ancora lo script vecchio, che aggiorna solo il programma (`spinema` si ferma con "cannot create the mount point /srv/spinema/Disks"); la seconda sposta la condivisione. Da lì in poi `update.sh` esegue da solo la sua versione nuova. Se avvii `spinema` con `--mount /srv/bd3d` (in uno script o in una unit), togli l'opzione: il predefinito `/srv/spinema/Disks` è la cartella che la condivisione ora mostra.
-
-**Se vieni da `bluray3d-xr`**: Spinema è il nuovo nome del progetto (comando, pacchetto e `/opt/bluray3d-xr` si chiamavano `bluray3d-xr`). Il nuovo `.deb` sostituisce il vecchio pacchetto e ne tiene il gruppo; per l'installazione nativa esegui `./scripts/update.sh` due volte (la prima è ancora lo script vecchio, che aggiorna sul posto; la seconda sposta l'installazione e la sua condivisione Samba); Docker ricostruisce l'immagine con il nome nuovo (prima `docker compose down` nella cartella vecchia se hai clonato di nuovo; `docker image rm bluray3d-xr:local` libera l'immagine vecchia). Ferma il programma prima di aggiornare. Poi avvia il nuovo comando `spinema`. I vecchi log restano in `~/.local/state/bluray3d-xr/`. Due cose da sapere: script, unit o alias che chiamano `bluray3d-xr` vanno cambiati in `spinema`, e i player DLNA lo mostrano come un server nuovo (la voce vecchia è morta).
-
-**Disinstallare**:
-- pacchetto della release: `sudo apt remove spinema` rimuove la condivisione e `/srv/spinema`; `sudo apt purge spinema` rimuove anche il gruppo `spinema`. La riga `user_allow_other` resta in `/etc/fuse.conf`.
-- strada nativa: `./scripts/uninstall.sh`. Smonta e cancella `/srv/spinema/Disks` insieme a `/srv/spinema`, toglie la condivisione `[Spinema]` da `smb.conf` (solo il blocco che aveva aggiunto: le tue condivisioni restano), `/opt/spinema` e il comando `spinema`; se `/opt/spinema` viene dal `.deb`, lo lascia a `sudo apt remove spinema`. Restano i pacchetti apt (FFmpeg, Samba, libbluray...) e la riga `user_allow_other` in `/etc/fuse.conf`, perché possono servire ad altro: se non servono, toglili con apt.
-- Docker: `docker compose down --rmi all` ferma il container e cancella la sua immagine;
-- Windows: *Uninstall Spinema* nel menu Start, oppure *Impostazioni → App*; cosa lascia sul PC: [docs/WINDOWS.it.md](docs/WINDOWS.it.md#disinstallare).
-
-Con la strada nativa o Docker, poi cancella la cartella del progetto.
-
----
-
-## Passo 2 — Guardarlo sugli occhiali
-
-- [ ] Inserisci il disco nel PC e aspetta circa 15 secondi.
-- [ ] Sugli occhiali, sul visore o sulla TV apri la cartella di rete del PC, **Spinema**: molti player la trovano da soli sotto "rete locale", altrimenti aggiungi il suo indirizzo IP (sul PC lo trovi con `hostname -I` su Linux, `ipconfig` su Windows), accesso ospite / anonimo, oppure l'utente `spinema` con la sua password se [l'hai scelta](docs/OPTIONS.it.md#accesso-alla-condivisione-ospite-o-password) (su Windows, come entrano i dispositivi dipende dalla condivisione del PC: [docs/WINDOWS.it.md](docs/WINDOWS.it.md)).
-- [ ] Apri la cartella **Disks** (se sembra vuota, torna indietro e rientra). I dischi 3D sono in `Blu-ray 3D/` come `ITA - <film> - 3D SBS.ts`, quelli normali in `Blu-ray/` come `ITA - <film>.ts`: un file per ogni lingua audio, più le versioni con i sottotitoli (`ITAsubENG - ...`: audio italiano, sottotitoli inglesi). In `Light/` ci sono gli stessi film a un bitrate più basso, per il Wi-Fi debole; con `--heavy` (`HEAVY=on`), in `Heavy/` ci sono quelli 2D e 3D (non i DVD) a un bitrate più alto, per una rete cablata (non ancora verificato su dischi reali, vedi [Rete e qualità](docs/OPTIONS.it.md#rete-e-qualità)).
-
-```
-Disks/
-├── Blu-ray 3D/
-│   ├── ITA - Tron - Legacy 3D - 3D SBS.ts
-│   ├── ITAsubENG - Tron - Legacy 3D - 3D SBS.ts
-│   ├── ENG - Tron - Legacy 3D - 3D SBS.ts
-│   └── Light/ ...
-├── Blu-ray/
-│   ├── ITA - Ready Player One.ts
-│   └── Light/ ...
-└── DVD/
-    ├── ITA - Back To The Future.ts
-    └── Light/ ...
-```
-- [ ] Aprilo. I file 3D sono affiancati a piena risoluzione (3840×1080, un'immagine 1920×1080 intera per occhio): se il player non passa in 3D da solo, scegli la sua modalità 3D affiancata (SBS). 🎉
-
-La prima apertura e ogni salto con la barra richiedono qualche secondo: è il lettore che si sposta nel nuovo punto.
-
-Passo passo per il 3D Player VITURE, il lettore di sistema del PICO 4 e VLC, e cosa sa fare o no ciascuno: [**docs/TESTED.it.md**](docs/TESTED.it.md).
-
----
+La prima apertura e ogni salto richiedono qualche secondo: il lettore si sta spostando nel nuovo punto. Passo per passo per il VITURE 3D Player, il player del PICO 4 e VLC: [docs/TESTED.it.md](docs/TESTED.it.md). Per i player che esplorano un media server invece di aprire una cartella: [DLNA/UPnP](docs/OPTIONS.it.md#dlnaupnp-invece-di-samba).
 
 ## Lingue, sottotitoli, qualità
 
-Le impostazioni predefinite offrono tutto quello che c'è sul disco. Di solito si vogliono solo le proprie lingue:
-```console
-spinema --audio-lang ita,eng --subs ita,eng /dev/sr0
-```
-(Docker: `AUDIO_LANG=ita,eng` e `SUBS=ita,eng` nel file `.env`.) Senza indicare né un lettore né una cartella: `spinema` da solo controlla ogni lettore ottico che trova (`/dev/sr0`, `/dev/sr1`...). Tutte le altre opzioni, e file ISO, cartelle BDMV/VIDEO_TS o rip MKV al posto del lettore: [**docs/OPTIONS.it.md**](docs/OPTIONS.it.md).
+Di default vengono offerte tutte le lingue del disco. Quasi tutti vogliono solo le proprie: `--audio-lang ita,eng --subs ita,eng`, come nei passi di installazione (Docker: `AUDIO_LANG` e `SUBS` in `.env`). Senza un lettore indicato, Spinema controlla tutti i lettori ottici che trova. Tutte le altre opzioni, e file ISO, cartelle BDMV o VIDEO_TS e rip MKV al posto di un lettore: [docs/OPTIONS.it.md](docs/OPTIONS.it.md).
 
----
+## Aggiornare e disinstallare
 
-## Risoluzione dei problemi
+- **Pacchetto Debian o Ubuntu**: installa il nuovo `.deb` allo stesso modo (`sudo apt install ./spinema_<versione>_amd64.deb`); `sudo apt remove spinema` lo disinstalla.
+- **Windows**: [docs/WINDOWS.it.md](docs/WINDOWS.it.md#aggiornare).
+- **Installazione con lo script e Docker**, e l'aggiornamento da versioni vecchie (la condivisione si è spostata su `\\PC\Spinema\Disks`; il progetto si chiamava `bluray3d-xr`): [docs/INSTALLATION.it.md](docs/INSTALLATION.it.md#aggiornare).
 
-Qualcosa non funziona? Vedi [docs/TROUBLESHOOTING.it.md](docs/TROUBLESHOOTING.it.md), che spiega anche come segnalare un problema.
+`spinema --version` (su Windows, `spinema.cmd --version`) dice quale versione hai.
+
+## Problemi
+
+Qualcosa non funziona? Vedi [docs/TROUBLESHOOTING.it.md](docs/TROUBLESHOOTING.it.md), che dice anche come segnalare un problema.
 
 ## Limiti
 
-- Gli ultimi 2,7 secondi circa di ogni film (dopo i titoli di coda) sono neri: la fine del file è sintetica.
-- Provato su pochi dischi ([docs/TESTED.it.md](docs/TESTED.it.md#dischi)), tutti solo AACS tranne un disco BD+. I DVD NTSC non sono provati.
-- I sottotitoli del disco sono disegnati nell'immagine (una versione per lingua), non si scelgono dal player; la profondità 3D è fissa, non presa dal disco. L'audio è convertito in AAC stereo.
-
----
+- Gli ultimi ~2,7 secondi di ogni film (dopo i titoli di coda) sono neri: la coda del file è sintetica.
+- Provato su pochi dischi ([docs/TESTED.it.md](docs/TESTED.it.md#dischi)); un solo disco con BD+. I DVD NTSC non sono provati.
+- I sottotitoli sono disegnati nell'immagine (una versione per lingua), non selezionabili nel player; la profondità 3D dei sottotitoli è fissa. L'audio è convertito in AAC stereo.
+- Su Windows non è stato ancora riprodotto nessun disco 3D, e non è stato provato nessun PC vero, solo una macchina virtuale.
 
 ## Sviluppo
 
-Come il programma legge, decodifica e serve un disco: [docs/ARCHITECTURE.it.md](docs/ARCHITECTURE.it.md). Avviarlo da una copia del progetto, dove stanno le cose nel codice, i test e i log: [docs/DEVELOPMENT.it.md](docs/DEVELOPMENT.it.md).
+Come il programma legge, decodifica e serve un disco: [docs/ARCHITECTURE.it.md](docs/ARCHITECTURE.it.md). Avviarlo da una copia del progetto, il codice, i test e i log: [docs/DEVELOPMENT.it.md](docs/DEVELOPMENT.it.md). Come è stato costruito: [docs/HISTORY.it.md](docs/HISTORY.it.md).
 
 ## Licenza
 

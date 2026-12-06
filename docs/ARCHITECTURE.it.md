@@ -6,6 +6,25 @@
 
 Torna al [README](../README.it.md).
 
+## Il problema: l'MVC
+
+Un Blu-ray 3D non contiene due video affiancati. Il 3D è registrato in **MVC** (H.264 _Multiview Video Coding_): un normale video 2D per l'occhio sinistro più una "vista dipendente" con le differenze per l'occhio destro. Gli occhiali XR e quasi tutti i player 3D vogliono l'**SBS** (side-by-side: i due occhi nello stesso fotogramma), e in pratica l'MVC non lo decodifica nessuno a parte i lettori Blu-ray dedicati: Android e i suoi player non ci riescono, e FFmpeg scarta in silenzio la vista dipendente. La soluzione solita è copiare e convertire ogni film in SBS: ore di lavoro e 10-20 GB per film. Spinema invece decodifica l'MVC mentre guardi:
+
+```
+Blu-ray 3D nel lettore (oppure un ISO / una cartella BDMV / un rip MKV)
+        │  libbluray + libaacs: lettura e decifratura al volo
+        ▼
+   vista base + dipendente ─► edge264 (MVC → SBS 3840×1080) ─► encoder (NVENC, VAAPI o x264) + audio
+        │
+        ▼
+   "ITA - film - 3D SBS.ts"  file virtuale in una cartella condivisa SMB (su disco non esiste)
+        │   Wi-Fi
+        ▼
+   Occhiali / visore: player ► cartella di rete ► Spinema ► Disks ► film   → 3D, pausa, seek
+```
+
+## Le parti
+
 - **Lettura del disco.** libbluray legge il disco (o l'ISO/BDMV) e lo decifra tramite libaacs o la libmmbd di MakeMKV (`src/bluray.py`, un piccolo binding ctypes). Il film è la playlist più lunga le cui clip hanno tutte una vista dipendente MVC (`src/bdmv.py` legge playlist e informazioni delle clip).
 - **Le due viste.** Il file `.ssif` di una clip 3D alterna la vista base (PID 0x1011) e quella dipendente (0x1012) a blocchi (extent). `src/ssif_demux.py` accoppia i due pacchetti PES di ogni fotogramma in base al DTS e li scrive in Annex B per edge264. Toglie le unità NAL di separazione, di riempimento e di fine sequenza dei Blu-ray, come fa MakeMKV. Le libbluray più vecchie della 1.4 non aprono i file `.ssif`, quindi gli stessi byte vengono ricostruiti dai due file `.m2ts`.
 - **edge264-mvc** decodifica entrambe le viste e le scrive affiancate (`edge264mvc_test -O`). FFmpeg da solo non ci riesce: scarta la vista dipendente.

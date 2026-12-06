@@ -10,7 +10,7 @@ How to run the program from a clone, where things are in the code, what the test
 
 ## Setting up
 
-1. Run the native install once (the [native script](../README.md#native-script-from-a-clone) in the README), including the Samba share. It installs everything a clone needs as well:
+1. Run the native install once (the [script from a clone](INSTALLATION.md#script-from-a-clone)), including the Samba share. It installs everything a clone needs as well:
    - the system packages (FFmpeg, libbluray, libdvdread, fuse3; Samba when using the Samba share);
    - the edge264 decoder in `/opt/spinema/bin`;
    - the plain folder `/srv/spinema` (spinema mounts `Disks` inside it at every start);
