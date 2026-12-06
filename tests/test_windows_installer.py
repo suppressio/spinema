@@ -106,11 +106,43 @@ def test_no_autostart() -> None:
     assert "SMSTARTUP" not in NSI
 
 
-def test_share_mode_page_offers_guest_and_password() -> None:
-    assert "NSD_CreateRadioButton" in NSI
-    assert "Guest" in NSI and "Password" in NSI
-    assert 'StrCpy $ShareMode "guest"' in NSI
-    assert 'StrCpy $ShareMode "password"' in NSI
+PAGE = NSI[NSI.index("Function ShareModePageCreate") : NSI.index("Function ShareModePageLeave")]
+
+
+def test_share_mode_page_offers_keep_guest_and_password() -> None:
+    for mode in ("keep", "guest", "password"):
+        assert f'StrCpy $ShareMode "{mode}"' in NSI
+    assert "Keep this PC's sharing as it is" in PAGE
+
+
+def test_share_page_reads_the_pcs_sharing_first() -> None:
+    """The page follows the PC's current mode (#232): the tool, unpacked to the plugins
+    folder (the files are not installed yet), says it."""
+    assert "/oname=$PLUGINSDIR\\spinema-share.ps1" in PAGE
+    assert 'spinema-share.ps1" probe' in PAGE
+
+
+def test_keep_is_the_default_and_the_silent_choice() -> None:
+    """The least change: nothing of the PC's settings (a silent install never asks)."""
+    start = NSI.index("Function .onInit")
+    init = NSI[start : NSI.index("FunctionEnd", start)]
+    assert 'StrCpy $ShareMode "keep"' in init
+    assert "${NSD_Check} $hRadioKeep" in PAGE
+
+
+def test_keep_cannot_be_chosen_with_file_sharing_off() -> None:
+    assert "EnableWindow $hRadioKeep 0" in PAGE
+
+
+def test_share_page_says_every_choice_changes_the_pc() -> None:
+    assert "whole PC" in PAGE
+    assert "no setting of this PC changes" in PAGE
+    assert "In every case" in PAGE
+
+
+def test_share_page_links_the_explanation() -> None:
+    assert "NSD_CreateLink" in PAGE
+    assert "https://github.com/suppressio/spinema/blob/main/docs/WINDOWS.md" in NSI
 
 
 def test_password_mismatch_and_empty_are_rejected() -> None:
@@ -226,3 +258,14 @@ def test_uninstall_deletes_the_64_bit_key() -> None:
     # back to the 32-bit view before the uninstall entry, which the 32-bit setup wrote there
     after = UNINSTALL_SECTION[delete:]
     assert after.index("SetRegView default") < after.index("CurrentVersion\\Uninstall\\Spinema")
+
+
+def test_uninstall_leaves_the_pc_settings_unless_asked() -> None:
+    """The PC's sharing settings stay as they are; restore only on an explicit yes, never
+    in a silent uninstall."""
+    remove = UNINSTALL_SECTION.index('spinema-share.ps1" remove')
+    changes = UNINSTALL_SECTION.index('spinema-share.ps1" changes')
+    restore = UNINSTALL_SECTION.index('spinema-share.ps1" restore')
+    assert remove < changes < restore
+    ask = UNINSTALL_SECTION[changes:restore]
+    assert "MB_YESNO|MB_DEFBUTTON2" in ask and "/SD IDNO" in ask

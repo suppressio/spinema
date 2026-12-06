@@ -18,7 +18,13 @@ PARAMS = TEXT[TEXT.index("param(") : TEXT.index("$ErrorActionPreference")]
 
 
 def test_modes() -> None:
-    assert "[ValidateSet('guest', 'password', 'remove', 'status')]" in TEXT
+    assert ("[ValidateSet('keep', 'guest', 'password', 'remove', 'restore', 'status', "
+            "'probe', 'changes')]") in TEXT
+
+
+def _block(mode: str) -> str:
+    start = TEXT.index(f"    '{mode}' {{")
+    return TEXT[start : TEXT.index("\n    }", start)]
 
 
 def test_ascii_only() -> None:
@@ -48,20 +54,53 @@ def test_nothing_writes_the_mode() -> None:
     assert not re.search(r"\$mode\s*=(?!=)", body, re.IGNORECASE)
 
 
-def test_undoes_only_what_spinema_changed() -> None:
-    """Guest and the network deny right go back only if Spinema changed them (#236)."""
-    for flag in ("GuestEnabledBySpinema", "GuestNetworkDenyRemovedBySpinema"):
-        assert f"Set-State '{flag}' 1" in TEXT
-        assert f"(Get-State '{flag}') -eq 1" in TEXT
-        assert f"Clear-State '{flag}'" in TEXT
+def test_records_each_original_value_once() -> None:
+    """The PC's settings as they were before Spinema's first change: restore puts them back."""
+    restore = TEXT[TEXT.index("function Restore-Original") : TEXT.index("function Get-Changes")]
+    for name in ("OriginalGuestEnabled", "OriginalGuestDenied", "OriginalFileSharing"):
+        assert f"Save-Original '{name}'" in TEXT
+        assert f"Get-State '{name}'" in restore
+        assert f"Clear-State '{name}'" in restore
+    save = TEXT[TEXT.index("function Save-Original") : TEXT.index("function Restore-Original")]
+    assert "if ($null -eq (Get-State $Name))" in save
 
 
-def test_password_mode_closes_guest_and_remove_closes_everything() -> None:
-    password = TEXT[TEXT.index("    'password' {") : TEXT.index("    'remove' {")]
-    remove = TEXT[TEXT.index("    'remove' {") : TEXT.index("    'status' {")]
-    assert "Close-Guest" in password and "Publish-Share $UserName" in password
-    for step in ("Unpublish-Share", "Close-User", "Close-Guest"):
-        assert step in remove
+def test_keep_changes_no_setting_of_the_pc() -> None:
+    keep = _block("keep")
+    for step in ("Set-GuestAccess", "Enable-FileSharing", "Restore-Original"):
+        assert step not in keep
+    assert "Publish-Share $Everyone" in keep
+
+
+def test_keep_needs_file_sharing_on() -> None:
+    assert "if (-not (Test-FileSharing))" in _block("keep")
+
+
+def test_guest_and_password_switch_the_whole_pc() -> None:
+    guest, password = _block("guest"), _block("password")
+    assert "Enable-FileSharing" in guest and "Set-GuestAccess $true" in guest
+    assert "Enable-FileSharing" in password and "Set-GuestAccess $false" in password
+    assert "Publish-Share $UserName" in password
+
+
+def test_remove_leaves_the_pc_settings_and_restore_puts_them_back() -> None:
+    remove = _block("remove")
+    assert "Unpublish-Share" in remove and "Close-User" in remove
+    for step in ("Set-GuestAccess", "Restore-Original"):
+        assert step not in remove
+    assert "Restore-Original" in _block("restore")
+
+
+def test_file_sharing_on_private_networks_only() -> None:
+    """EnableRuleGroup(2, ...) splits Windows' rules and turns on only the private profile
+    (checked on the VM)."""
+    assert "EnableRuleGroup(2, $FileSharingGroup, $true)" in TEXT
+    assert "EnableRuleGroup(7" not in TEXT and "EnableRuleGroup(4" not in TEXT
+
+
+def test_probe_prints_one_machine_readable_line() -> None:
+    """The installer reads it: <pc: guest|password> <file sharing: on|off> <share mode|none>."""
+    assert 'Write-Output "$pc $files $current"' in _block("probe")
 
 
 def test_guest_mode_warns_that_it_is_machine_wide() -> None:

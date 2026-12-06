@@ -11,8 +11,8 @@
 ;   share\                                            Modify for the users; spinema mounts
 ;                                                      Disks inside it (osplatform.py)
 ; plus: the WinFsp MSI, silently, when missing (checked the way mfusepy itself finds
-; WinFsp: HKLM\SOFTWARE\WinFsp\InstallDir); the SMB share (guest or password, asked on
-; its own page); an inbound firewall rule for the DLNA server (TCP 8201, private
+; WinFsp: HKLM\SOFTWARE\WinFsp\InstallDir); the SMB share (its own page: keep the PC's
+; sharing as it is, or switch the whole PC to guest or password); an inbound firewall rule for the DLNA server (TCP 8201, private
 ; profile), so that a cancelled prompt cannot leave a Block rule (docs/RESEARCH.md,
 ; "Windows port" section); a Start menu folder, no autostart (same choice as Linux).
 ; libdvdcss is not shipped, like the Debian package: the Start menu's "Spinema - get
@@ -35,6 +35,7 @@
 !include "MUI2.nsh"
 !include "nsDialogs.nsh"
 !include "LogicLib.nsh"
+!include "WordFunc.nsh"
 
 Name "Spinema"
 OutFile "${OUT_FILE}"
@@ -50,10 +51,12 @@ SetCompressor /SOLID lzma
 !define FIREWALL_RULE_SSDP "Spinema DLNA discovery"
 !define DLNA_PORT 8201
 !define SSDP_PORT 1900
+!define WINDOWS_DOC "https://github.com/suppressio/spinema/blob/main/docs/WINDOWS.md"
 
 Var ShareMode
 Var SharePassword
 Var SharePasswordConfirm
+Var hRadioKeep
 Var hRadioGuest
 Var hRadioPassword
 Var hPw1
@@ -86,7 +89,8 @@ Function .onInit
   ; who installs (seen on the VM: the shortcuts landed in that admin's own menu)
   SetShellVarContext all
   InitPluginsDir
-  StrCpy $ShareMode "guest"
+  ; the least change, and what a silent install does: no setting of the PC changes
+  StrCpy $ShareMode "keep"
 FunctionEnd
 
 Function ShareModeUpdateEnabled
@@ -99,53 +103,110 @@ Function ShareModeOnRadio
   Call ShareModeUpdateEnabled
 FunctionEnd
 
+Function ShareModeOpenDoc
+  ExecShell "open" "${WINDOWS_DOC}"
+FunctionEnd
+
 Function ShareModePageCreate
+  ; the PC's sharing now, from the tool itself: unpacked here, the files are not
+  ; installed yet. "<guest|password> <on|off> <spinema's mode|none>"
+  File /oname=$PLUGINSDIR\spinema-share.ps1 "${SHARE_SCRIPT}"
+  nsExec::ExecToStack '${POWERSHELL} -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\spinema-share.ps1" probe'
+  Pop $0
+  Pop $1
+  ${If} $0 != 0
+    StrCpy $1 "unknown off none"
+  ${EndIf}
+  ${WordFind} $1 " " "+1" $R1   ; guest | password | unknown
+  ${WordFind} $1 " " "+2" $R2   ; on | off
+  ${WordFind} $1 " " "+3" $R3   ; keep | guest | password | none (a line end follows)
+
+  ${If} $R1 == "guest"
+    StrCpy $R4 "password protected sharing OFF (guests allowed)"
+  ${ElseIf} $R1 == "password"
+    StrCpy $R4 "password protected sharing ON"
+  ${Else}
+    StrCpy $R4 "could not be read"
+  ${EndIf}
   !insertmacro MUI_HEADER_TEXT "Network share" \
-    "Other devices on your network read the Spinema share as guest, or with a password."
+    "This PC now: file sharing $R2 (private networks), $R4."
   nsDialogs::Create 1018
   Pop $0
 
-  ${NSD_CreateRadioButton} 0 0u 100% 12u \
-    "Guest (no password: anyone on this network can read the share)"
+  ${NSD_CreateRadioButton} 0 0u 100% 10u "Keep this PC's sharing as it is"
+  Pop $hRadioKeep
+  ${NSD_OnClick} $hRadioKeep ShareModeOnRadio
+  ${NSD_CreateLabel} 12u 11u 95% 18u \
+    "Only adds the read-only share \\PC\Spinema: no setting of this PC changes. Guests read it if this PC allows guests; otherwise devices log in with an account of this PC."
+  Pop $0
+
+  ${NSD_CreateRadioButton} 0 30u 100% 10u "Change the whole PC to guest access (no password)"
   Pop $hRadioGuest
   ${NSD_OnClick} $hRadioGuest ShareModeOnRadio
+  ${NSD_CreateLabel} 12u 41u 95% 18u \
+    "Turns password protected sharing off for the whole PC (Guest account on): every folder of this PC shared with Everyone becomes readable without a password."
+  Pop $0
 
-  ${NSD_CreateRadioButton} 0 16u 100% 12u \
-    "Password (only someone who knows it can read the share)"
+  ${NSD_CreateRadioButton} 0 60u 100% 10u "Change the whole PC to password protected sharing"
   Pop $hRadioPassword
   ${NSD_OnClick} $hRadioPassword ShareModeOnRadio
-
-  ${NSD_CreateLabel} 12u 34u 55u 12u "Password:"
+  ${NSD_CreateLabel} 12u 71u 95% 10u \
+    "Guest account off; devices log in as user spinema, created for the network only."
   Pop $0
-  ${NSD_CreatePassword} 70u 32u 100u 12u ""
+  ${NSD_CreateLabel} 12u 84u 40u 10u "Password:"
+  Pop $0
+  ${NSD_CreatePassword} 54u 82u 80u 12u ""
   Pop $hPw1
-
-  ${NSD_CreateLabel} 12u 50u 55u 12u "Confirm:"
+  ${NSD_CreateLabel} 142u 84u 35u 10u "Confirm:"
   Pop $0
-  ${NSD_CreatePassword} 70u 48u 100u 12u ""
+  ${NSD_CreatePassword} 180u 82u 80u 12u ""
   Pop $hPw2
 
-  ${NSD_Check} $hRadioGuest
+  ${NSD_CreateLabel} 0 100u 100% 18u \
+    "The two changes also turn file sharing on (private networks). In every case \\PC\Spinema is read only and Spinema's media server (DLNA) is allowed through the firewall on private networks."
+  Pop $0
+  ${NSD_CreateLink} 0 122u 60% 10u "What this changes, and how to undo it"
+  Pop $0
+  ${NSD_OnClick} $0 ShareModeOpenDoc
+  ${NSD_CreateLabel} 62% 122u 38% 10u "Later: Spinema - share (Start menu)"
+  Pop $0
+
+  ; keep needs file sharing on; a PC set up by Spinema before shows that choice
+  ${If} $R2 != "on"
+    EnableWindow $hRadioKeep 0
+    StrCpy $R3 "password"
+  ${EndIf}
+  ${WordFind} $R3 "$\r" "+1" $R3
+  ${If} $R3 == "password"
+    ${NSD_Check} $hRadioPassword
+  ${ElseIf} $R3 == "guest"
+    ${NSD_Check} $hRadioGuest
+  ${Else}
+    ${NSD_Check} $hRadioKeep
+  ${EndIf}
   Call ShareModeUpdateEnabled
   nsDialogs::Show
 FunctionEnd
 
 Function ShareModePageLeave
   ${NSD_GetState} $hRadioPassword $0
+  ${NSD_GetState} $hRadioGuest $1
   ${If} $0 = 1
     StrCpy $ShareMode "password"
     ${NSD_GetText} $hPw1 $SharePassword
     ${NSD_GetText} $hPw2 $SharePasswordConfirm
     ${If} $SharePassword == ""
-      MessageBox MB_OK "Enter a password, or choose Guest."
+      MessageBox MB_OK "Enter a password, or choose another option."
       Abort
     ${EndIf}
     ${If} $SharePassword != $SharePasswordConfirm
       MessageBox MB_OK "The two passwords differ."
       Abort
     ${EndIf}
-  ${Else}
+  ${ElseIf} $1 = 1
     StrCpy $ShareMode "guest"
+  ${Else}
+    StrCpy $ShareMode "keep"
   ${EndIf}
 FunctionEnd
 
@@ -250,11 +311,12 @@ Section "Share" SecShare
     Pop $0
     Delete "$PLUGINSDIR\spinema-share-password.txt"
   ${Else}
-    nsExec::ExecToLog '${POWERSHELL} -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\tools\spinema-share.ps1" guest'
+    ; keep or guest
+    nsExec::ExecToLog '${POWERSHELL} -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\tools\spinema-share.ps1" $ShareMode'
     Pop $0
   ${EndIf}
   ${If} $0 != 0
-    MessageBox MB_OK "Setting up the share failed (exit code $0). Try again later from the Start menu (Spinema - share)."
+    MessageBox MB_OK "Setting up the share failed (exit code $0; with file sharing off this PC cannot keep its sharing as it is). Try again later from the Start menu (Spinema - share)." /SD IDOK
   ${EndIf}
   ShareDone:
 SectionEnd
@@ -287,22 +349,35 @@ Function un.onInit
 FunctionEnd
 
 Section "Uninstall"
-  ; spinema-share.ps1 keeps what it must undo (Guest enabled, the network-logon
-  ; deny entry removed) under HKLM\SOFTWARE\Spinema: "remove" first, then the key
-  ; goes (#236's note on #232) - only on success, or that record is lost and
-  ; those machine-wide changes can never be undone again
+  ; The share and the user "spinema" go; the PC's sharing settings stay as they are
+  ; unless the user says otherwise (#232). spinema-share.ps1 keeps their values from
+  ; before Spinema under HKLM\SOFTWARE\Spinema: "remove" first, the key last, and only
+  ; on success, or that record is lost.
   nsExec::ExecToLog '${POWERSHELL} -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\tools\spinema-share.ps1" remove'
   Pop $0
-  ${If} $0 == 0
-    ; the 64-bit view: the tool runs in the 64-bit PowerShell, NSIS is 32-bit and
-    ; would otherwise delete WOW6432Node\Spinema, leaving the real key behind
-    SetRegView 64
-    DeleteRegKey HKLM "SOFTWARE\Spinema"
-    SetRegView default
-  ${Else}
-    MessageBox MB_OK "Removing the share failed (exit code $0). Run $INSTDIR\tools\spinema-share.ps1 remove by hand (as administrator), then uninstall again."
+  ${If} $0 != 0
+    MessageBox MB_OK "Removing the share failed (exit code $0). Run $INSTDIR\tools\spinema-share.ps1 remove by hand (as administrator), then uninstall again." /SD IDOK
     Abort
   ${EndIf}
+  nsExec::ExecToStack '${POWERSHELL} -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\tools\spinema-share.ps1" changes'
+  Pop $0
+  Pop $1
+  ${If} $0 == 0
+  ${AndIf} $1 != ""
+  ${AndIf} $1 != "$\r$\n"
+    MessageBox MB_YESNO|MB_DEFBUTTON2 "Spinema changed this PC's sharing settings: $1$\r$\nPut them back as they were before Spinema?" /SD IDNO IDNO KeepPcSettings
+    nsExec::ExecToLog '${POWERSHELL} -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\tools\spinema-share.ps1" restore'
+    Pop $0
+    ${If} $0 != 0
+      MessageBox MB_OK "Putting the settings back failed (exit code $0): change them in Windows' Advanced sharing settings." /SD IDOK
+    ${EndIf}
+  ${EndIf}
+  KeepPcSettings:
+  ; the 64-bit view: the tool runs in the 64-bit PowerShell, NSIS is 32-bit and
+  ; would otherwise delete WOW6432Node\Spinema, leaving the real key behind
+  SetRegView 64
+  DeleteRegKey HKLM "SOFTWARE\Spinema"
+  SetRegView default
 
   ; after the share: an uninstall aborted above keeps Spinema with its rules, or
   ; the next DLNA start would prompt again and leave Block rules
