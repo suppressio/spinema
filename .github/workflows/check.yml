@@ -1,8 +1,13 @@
 name: check
 
 on:
+  # work branches are checked through their pull request: once, not twice
   push:
+    branches: [next, main]
   pull_request:
+    # labeled/unlabeled: adding the macos label runs the checks again, with macOS
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_dispatch:
 
 # Read-only token: the job only checks out the code and runs the checks.
 permissions:
@@ -13,7 +18,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest]
+        # macOS (#258) only on the release PR (to main), on a PR labelled macos and
+        # on a manual run: the macOS port (#9) has not started, and its runner can
+        # wait in the queue until GitHub cancels the job
+        os: ${{ fromJSON((github.event_name == 'workflow_dispatch'
+          || github.base_ref == 'main'
+          || contains(github.event.pull_request.labels.*.name, 'macos'))
+          && '["ubuntu-24.04", "macos-latest", "windows-latest"]'
+          || '["ubuntu-24.04", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
