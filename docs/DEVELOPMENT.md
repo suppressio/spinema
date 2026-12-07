@@ -67,7 +67,7 @@ The code, its comments and the log messages are in English. The documentation is
 ## Checks and tests
 
 ```bash
-scripts/check.sh                  # what GitHub runs on every push
+scripts/check.sh                  # what GitHub runs on every pull request
 scripts/check.sh --integration    # also the tests on the disc in the drive
 ```
 
@@ -77,7 +77,7 @@ scripts/check.sh --integration    # also the tests on the disc in the drive
 - **shellcheck**: the scripts in `scripts/` and `docker/`;
 - **the unit tests**.
 
-The first run creates `.venv` with the pinned tools from `requirements-dev.txt`. The program's own dependencies come from the system. GitHub runs the same script on Ubuntu 24.04, macOS and Windows (`.github/workflows/check.yml`): the unit tests, ruff and pyright stay green on all three while the v1.3 refactor makes the core portable; macOS and Windows skip whatever still needs Linux only (FUSE, the drive ioctl, the SIGTERM shutdown test; `dpkg` for the Debian version checks) and run no integration tests (no disc, no FUSE there). A pytest skip does not hide code from pyright: a POSIX-only call sits behind `if sys.platform != "win32"` (or after `if sys.platform == "win32": raise ...`), which pyright reads as a platform boundary.
+The first run creates `.venv` with the pinned tools from `requirements-dev.txt`. The program's own dependencies come from the system. GitHub runs the same script (`.github/workflows/check.yml`) on every pull request and on every push to `next` and `main`, on Ubuntu 24.04 and Windows; on macOS only for the release pull request (`next` → `main`), for a pull request with the label `macos` (add it when a change concerns macOS: the checks run again) and when started by hand from the Actions tab, since the macOS port (#9) has not started (#258). The unit tests, ruff and pyright stay green on all three while the v1.3 refactor makes the core portable; macOS and Windows skip whatever still needs Linux only (FUSE, the drive ioctl, the SIGTERM shutdown test; `dpkg` for the Debian version checks) and run no integration tests (no disc, no FUSE there). A pytest skip does not hide code from pyright: a POSIX-only call sits behind `if sys.platform != "win32"` (or after `if sys.platform == "win32": raise ...`), which pyright reads as a platform boundary.
 
 ### Unit tests (`tests/`)
 
