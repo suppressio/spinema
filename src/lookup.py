@@ -27,9 +27,10 @@ from typing import Any, Literal
 
 log = logging.getLogger("bd3d_fs")
 
-# what TheDiscDB said of a disc, for the status file (#250): "not_run" when it was
-# not asked (no --lookup, a single title, no hash)
-type Outcome = Literal["found", "not_found", "not_run"]
+# what TheDiscDB said of a disc, for the status file (#250): "failed" when it could
+# not be asked or its answer not read (network, data), "not_run" when it was not
+# asked (no --lookup, a single title, no hash)
+type Outcome = Literal["found", "not_found", "failed", "not_run"]
 
 TIMEOUT = 8.0  # seconds: a small JSON request on the LAN's uplink
 
@@ -134,10 +135,10 @@ def _merge(roles: list[Role]) -> Role | None:
     return merged if merged.kind or merged.title else None
 
 
-def disc_roles(content_hash: str, ids: list[str]) -> dict[str, Role]:
+def disc_roles(content_hash: str, ids: list[str]) -> dict[str, Role] | None:
     """title -> Role for a disc TheDiscDB knows (Blu-ray or DVD), only for `ids`
     (Blu-ray playlists "00070", DVD title numbers "01") and only
-    where it gives a name or a role; empty when it is not catalogued, or on a
+    where it gives a name or a role; empty when it is not catalogued, None on a
     network/data problem (logged). The same disc can be catalogued in more than
     one release (a box set and a single season): a playlist they describe
     differently keeps only what they agree on (see _merge)."""
@@ -166,6 +167,6 @@ def disc_roles(content_hash: str, ids: list[str]) -> dict[str, Role]:
                     roles.setdefault(key, []).append(role)
     except LOOKUP_ERRORS as e:
         log.info("TheDiscDB: lookup failed: %s", e)
-        return {}
+        return None
     merged = {p: _merge(roles[p]) for p in ids if p in roles}
     return {p: r for p, r in merged.items() if r is not None}

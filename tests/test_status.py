@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+import status as status_module
 from status import SCHEMA, DriveReport, StatusFile
 
 
@@ -32,9 +33,9 @@ def test_report_per_drive(tmp_path: Path) -> None:
     assert data["updated"] == 1003.0
     assert data["drives"] == {
         "/dev/sr0": {"state": "ready", "title": "Tron Legacy", "content_hash": "ABC",
-                     "lookup": "found", "message": None},
+                     "lookup": "found", "message": None, "retrying": False},
         "/dev/sr1": {"state": "empty", "title": None, "content_hash": None,
-                     "lookup": "not_run", "message": None},
+                     "lookup": "not_run", "message": None, "retrying": False},
     }
 
 
@@ -42,13 +43,14 @@ def test_heartbeat_rewrites_the_time_only(tmp_path: Path) -> None:
     path = tmp_path / "status.json"
     now = [1000.0]
     status = StatusFile(path, pid=42, clock=lambda: now[0])
-    status.report("E:", DriveReport("error", message="cannot decrypt"))
+    status.report("E:", DriveReport("error", message="cannot decrypt", retrying=True))
     now[0] = 1010.0
     status.heartbeat()
     data = read(path)
     assert data["updated"] == 1010.0
     assert data["drives"] == {"E:": {"state": "error", "title": None, "content_hash": None,
-                                     "lookup": "not_run", "message": "cannot decrypt"}}
+                                     "lookup": "not_run", "message": "cannot decrypt",
+                                     "retrying": True}}
 
 
 def test_stopped_marks_not_running_and_clears_drives(tmp_path: Path) -> None:
@@ -63,9 +65,10 @@ def test_stopped_marks_not_running_and_clears_drives(tmp_path: Path) -> None:
     assert read(path)["running"] is False
 
 
-def test_write_is_atomic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # a reader never sees a half-written file: the new content goes to a temporary
-    # file renamed over the old one, and a failed write leaves the old one intact
+def test_failed_write_keeps_the_old_file(tmp_path: Path,
+                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    # the new content goes to a temporary file renamed over the old one: a failed
+    # rename leaves the old file intact and no temporary behind
     path = tmp_path / "status.json"
     status = StatusFile(path, pid=42, clock=lambda: 1000.0)
     before = path.read_text(encoding="utf-8")
@@ -85,3 +88,36 @@ def test_unwritable_folder_is_not_fatal(tmp_path: Path) -> None:
     status = StatusFile(blocker / "status.json", pid=42, clock=lambda: 1000.0)
     status.report("/dev/sr0", DriveReport("empty"))                # no exception
     status.stopped()
+
+
+def test_rename_retried_while_a_reader_holds_the_file(tmp_path: Path,
+                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    # Windows: renaming over a file a reader has open fails with a sharing violation
+    # (PermissionError) for a moment; tried again instead of losing the update
+    path = tmp_path / "status.json"
+    status = StatusFile(path, pid=42, clock=lambda: 1000.0)
+    real_replace = status_module.os.replace
+    failures = [PermissionError("in use")]
+
+    def busy_once(src: str, dst: str) -> None:
+        if failures:
+            raise failures.pop()
+        real_replace(src, dst)
+
+    monkeypatch.setattr("status.os.replace", busy_once)
+    monkeypatch.setattr("status.REPLACE_PAUSE", 0)
+    status.report("/dev/sr0", DriveReport("ready", title="X"))
+    drives = read(path)["drives"]
+    assert isinstance(drives, dict)
+    assert "/dev/sr0" in drives
+
+
+def test_odd_text_in_a_message_is_not_fatal(tmp_path: Path) -> None:
+    # an error message can carry a lone surrogate (a path decoded with
+    # surrogateescape): written escaped, never an exception out of report()
+    path = tmp_path / "status.json"
+    status = StatusFile(path, pid=42, clock=lambda: 1000.0)
+    status.report("/dev/sr0", DriveReport("error", message="bad \udcff name"))
+    drives = read(path)["drives"]
+    assert isinstance(drives, dict)
+    assert drives["/dev/sr0"]["message"] == "bad \udcff name"

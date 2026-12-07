@@ -19,7 +19,7 @@ import bd3d_fs
 import osplatform
 import sources
 from fakes import FakeBluray, opener
-from library import Library
+from library import Library, Shelf
 from osplatform import DriveStatus, default_mount_point
 from sources import Source, UnsupportedDiscError
 from status import DriveReport, StatusFile
@@ -248,8 +248,72 @@ def test_watch_drive_reports_to_the_status_file(monkeypatch: pytest.MonkeyPatch,
         DriveReport("ready", title="TRON_LEGACY_3D", content_hash="ABC", lookup="found"),
         DriveReport("empty"),
         DriveReport("scanning"),
-        DriveReport("error", message="BD+ disc: not decrypted"),
+        DriveReport("error", message="BD+ disc: not decrypted", retrying=False),
     ]
+
+
+def test_watch_drive_reports_a_retry(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#250: a disc that fails once is reported as an error still being retried,
+    then ready once the next attempt opens it."""
+    statuses = iter([DriveStatus.DISC] * 3)
+
+    class NoMoreStatusError(Exception):
+        pass
+
+    def status(device: str) -> DriveStatus:
+        try:
+            return next(statuses)
+        except StopIteration:
+            raise NoMoreStatusError from None
+
+    opened = iter([OSError("read error"), DiscSource(str(tmp_path / "d"))])
+
+    def open_disc(device: str, langs: list[str] | None, *,
+                  lookup_enabled: bool = False) -> list[Source]:
+        item = next(opened)
+        if isinstance(item, Exception):
+            raise item
+        return [item]
+
+    class Lib:
+        def add(self, source: Source) -> list[FileEntry]:
+            return []
+
+    monkeypatch.setattr(bd3d_fs, "drive_status", status)
+    monkeypatch.setattr(bd3d_fs, "open_disc", open_disc)
+    monkeypatch.setattr(bd3d_fs, "RETRY_AFTER", 3)
+    recorder = RecordingStatus(tmp_path / "status.json")
+    fake_stop = FakeStop()
+    monkeypatch.setattr(bd3d_fs.time, "monotonic", lambda: fake_stop.now)
+    with pytest.raises(NoMoreStatusError):
+        bd3d_fs.watch_drive("/dev/sr0", cast("Shelf", Lib()), None, False, recorder,
+                            cast("threading.Event", fake_stop))
+    assert [(r.state, r.retrying) for r in recorder.reports] == [
+        ("empty", False), ("scanning", False), ("error", True), ("scanning", False),
+        ("ready", False)]
+
+
+def test_status_heartbeat_until_stopped(tmp_path: Path) -> None:
+    """#250: the file is rewritten every HEARTBEAT seconds until the program stops."""
+    beats: list[None] = []
+
+    class Counting(StatusFile):
+        @override
+        def heartbeat(self) -> None:
+            beats.append(None)
+
+    class TwoBeats:
+        def __init__(self) -> None:
+            self.waits: list[float] = []
+
+        def wait(self, timeout: float) -> bool:
+            self.waits.append(timeout)
+            return len(self.waits) > 2
+
+    stop = TwoBeats()
+    bd3d_fs.status_heartbeat(Counting(tmp_path / "s.json"), cast("threading.Event", stop))
+    assert len(beats) == 2
+    assert stop.waits == [bd3d_fs.HEARTBEAT] * 3
 
 
 @pytest.mark.parametrize("prefixed", [False, True])
