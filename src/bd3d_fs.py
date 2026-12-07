@@ -157,7 +157,6 @@ def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
                         return           # tearing the library down, add nothing to it
                     entries = [e for source in found for e in library.add(source)]
                 state = "loaded"
-                status_file.report(device, ready_report(found))
             # whatever goes wrong with one disc (cannot decrypt, not ready yet, a
             # read error, a structure the parsers do not expect) must not stop the
             # program; a few more attempts, then it waits for the disc to be ejected
@@ -165,7 +164,6 @@ def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
                 # pathless (AACS) and path-bearing ("no title found", CSS) errors alike
                 reason = str(e).removeprefix(f"{device}: ")
                 log.info("%s: %s", device, reason)
-                status_file.report(device, DriveReport("error", message=reason))
                 if isinstance(e, UnsupportedDiscError):
                     # a definitive rejection (e.g. BD+ this program cannot decrypt), not a
                     # slow or flaky drive: retrying would only repeat the same rejection
@@ -173,6 +171,11 @@ def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
                 state, retry_at = "failed", time.monotonic() + RETRY_AFTER
                 if attempts >= OPEN_ATTEMPTS:
                     log.info("%s: giving up: eject and reinsert the disc to try again", device)
+                status_file.report(device, DriveReport("error", message=reason,
+                                                       retrying=attempts < OPEN_ATTEMPTS))
+            else:
+                # outside the try: a problem reporting is not a disc that failed to open
+                status_file.report(device, ready_report(found))
         elif gone >= GONE_AFTER and state != "empty":
             log.info("%s: disc ejected", device)
             with library_changing:

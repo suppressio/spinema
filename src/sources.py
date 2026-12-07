@@ -561,7 +561,9 @@ def _content_hash(disc: bluray.Disc) -> str | None:
             n: parse_clpi(disc.read_file(f"BDMV/CLIPINF/{n[:-5]}.clpi")).num_packets * 192
             for n in names})
     except (OSError, ValueError, IndexError) as e:
-        log.info("content hash failed, skipping TheDiscDB: %s", e)
+        # every insert computes it (#250), --lookup or not: _lookup() says it
+        # when TheDiscDB is skipped for want of it
+        log.debug("content hash not computed: %s", e)
         return None
 
 
@@ -571,18 +573,18 @@ def _dvd_content_hash(path: str) -> str | None:
     try:
         return lookup.content_hash(dvd.video_ts_sizes(path))
     except (OSError, ValueError, IndexError) as e:
-        log.info("content hash failed, skipping TheDiscDB: %s", e)
+        log.debug("content hash not computed: %s", e)
         return None
 
 
-def _online_roles(path: str, content_hash: str | None, ids: list[str]
-                  ) -> dict[str, lookup.Role]:
+def _online_roles(path: str, content_hash: str, ids: list[str]
+                  ) -> dict[str, lookup.Role] | None:
     """What TheDiscDB knows of a disc's titles (Blu-ray playlists or DVD title
     numbers) for --lookup (#84, #69), by the disc's content hash: their roles (main
     movie, episode, extra) and titles. Empty on no match or any problem: the offline
     choice and naming (#27) keep going either way, logged here once instead of
-    failing the disc over it."""
-    roles = lookup.disc_roles(content_hash, ids) if content_hash else {}
+    failing the disc over it. None when TheDiscDB could not be asked."""
+    roles = lookup.disc_roles(content_hash, ids)
     log.info("%s: %s", path, "found on TheDiscDB" if roles else
              "nothing found on TheDiscDB, using the offline names")
     return roles
@@ -606,11 +608,14 @@ def _lookup(path: str, facts: _DiscFacts, ids: list[str], enabled: bool
     """--lookup (#84, #69): TheDiscDB's roles for `ids`, recording the outcome in
     `facts`. Not asked without --lookup, for a single title (nothing to choose) or
     without a hash."""
-    if not (enabled and len(ids) >= 2 and facts.content_hash):
+    if not (enabled and len(ids) >= 2):
+        return {}
+    if not facts.content_hash:
+        log.info("%s: no content hash, TheDiscDB not asked", path)
         return {}
     roles = _online_roles(path, facts.content_hash, ids)
-    facts.outcome = "found" if roles else "not_found"
-    return roles
+    facts.outcome = "failed" if roles is None else "found" if roles else "not_found"
+    return roles or {}
 
 
 def _is_3d(items: list[PlayItem] | None) -> bool:

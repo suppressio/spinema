@@ -952,9 +952,10 @@ def _disc_facts(found: Sequence[Source]) -> set[tuple[str, str | None, str]]:
     (False, None, "not_run"),        # no --lookup: the hash all the same, no network
     (True, {"00001": Role(None, "Pilot", None, None)}, "found"),
     (True, {}, "not_found"),
+    (True, "unreachable", "failed"),  # could not ask: not the same as not catalogued
 ])
 def test_bluray_disc_facts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-                           lookup_enabled: bool, roles: dict[str, Role] | None,
+                           lookup_enabled: bool, roles: dict[str, Role] | str | None,
                            outcome: str) -> None:
     """#250: every source of a disc carries the disc's name, its TheDiscDB hash
     (computed with or without --lookup) and the lookup outcome, for the tray."""
@@ -965,9 +966,9 @@ def test_bluray_disc_facts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
     def open_disc(path: str) -> tuple[MultiEpisodeBluray, DiscInfo, dict[str, str]]:
         return disc, disc.info(), {}
 
-    def disc_roles(content_hash: str, playlists: list[str]) -> dict[str, Role]:
+    def disc_roles(content_hash: str, playlists: list[str]) -> dict[str, Role] | None:
         assert roles is not None, "no --lookup: TheDiscDB must not be asked"
-        return roles
+        return None if isinstance(roles, str) else roles
 
     monkeypatch.setattr(sources, "_open_disc", open_disc)
     monkeypatch.setattr(sources.lookup, "disc_roles", disc_roles)

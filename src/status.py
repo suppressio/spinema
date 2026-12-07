@@ -13,14 +13,19 @@ change and every HEARTBEAT seconds:
   files are in the share), "error" (it could not be opened: `message` says why).
 - content_hash: TheDiscDB's fingerprint of the disc (lookup.content_hash), from
   file sizes alone: computed on every insert, with or without --lookup.
-- lookup: "found" / "not_found" on TheDiscDB, "not_run" when it was not asked
-  (no --lookup, a single-title disc, no hash).
+- lookup: "found" / "not_found" on TheDiscDB, "failed" when it could not be
+  asked (network, data), "not_run" when it was not asked (no --lookup, a
+  single-title disc, no hash).
+- retrying (state "error"): true while another attempt is coming, false once
+  the program gave up on the disc (eject and reinsert it to try again).
 - updated: a Unix time. A file not updated for a few heartbeats belongs to a
   program that is no longer running (killed, crashed): readers go by it rather
   than by the PID, which cannot be checked safely on every platform.
 
 Written atomically (a temporary file renamed over the old one), so a reader
 never sees half of it. A failed write is logged and never stops the program.
+Readers open, read and close it at once: on Windows the rename fails while a
+reader holds the file open, and is tried again a few times (REPLACE_TRIES).
 """
 import json
 import logging
@@ -39,6 +44,8 @@ log = logging.getLogger("bd3d_fs")
 
 SCHEMA = 1
 HEARTBEAT = 10        # seconds between rewrites when nothing changes
+REPLACE_TRIES = 3     # Windows: renames tried while a reader holds the file open
+REPLACE_PAUSE = 0.05  # seconds between them
 FILE_NAME = "status.json"
 
 State = Literal["empty", "scanning", "ready", "error"]
@@ -52,6 +59,7 @@ class DriveReport:
     content_hash: str | None = None
     lookup: Outcome = "not_run"
     message: str | None = None
+    retrying: bool = False
 
 
 class StatusFile:
@@ -98,13 +106,27 @@ class StatusFile:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(prefix=".status-", suffix=".tmp", dir=self.path.parent)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False)
-            os.replace(tmp, self.path)
+                # ASCII escapes: a stray surrogate in an error message cannot fail it
+                json.dump(data, f)
+            self._replace(tmp)
             tmp = None
-        except OSError as e:
-            if not self._warned:           # once: a heartbeat would repeat it forever
+            self._warned = False
+        # ValueError too: whatever goes wrong here must not stop the program
+        except (OSError, ValueError) as e:
+            if not self._warned:           # once per failing spell, not every heartbeat
                 log.warning("cannot write the status file %s: %s", self.path, e)
                 self._warned = True
         finally:
             if tmp is not None:
                 Path(tmp).unlink(missing_ok=True)
+
+    def _replace(self, tmp: str) -> None:
+        for attempt in range(REPLACE_TRIES):
+            try:
+                os.replace(tmp, self.path)
+            except PermissionError:        # Windows: a reader has it open right now
+                if attempt == REPLACE_TRIES - 1:
+                    raise
+                time.sleep(REPLACE_PAUSE)
+            else:
+                return
