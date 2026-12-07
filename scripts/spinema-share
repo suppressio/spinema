@@ -54,11 +54,12 @@ new_password=
 rewrite() {
     tmp=$(mktemp "$conf.XXXXXX")
     trap 'rm -f "$tmp"' EXIT
-    awk -v lines="$1" '
+    # through the environment: BSD awk refuses a newline in a -v value
+    SPINEMA_SHARE_LINES="$1" awk '
         /^[[:space:]]*\[/ {
             inside = tolower($0) ~ /^[[:space:]]*\[spinema\][[:space:]]*$/
             print
-            if (inside) printf "%s", lines
+            if (inside) printf "%s", ENVIRON["SPINEMA_SHARE_LINES"]
             next
         }
         inside && tolower($0) ~ /^[[:space:]]*(guest ok|valid users)[[:space:]]*=/ { next }
