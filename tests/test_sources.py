@@ -955,6 +955,7 @@ def _disc_facts(found: Sequence[Source]) -> set[tuple[str, str | None, str]]:
     (True, "unreachable", "failed"),  # could not ask: not the same as not catalogued
 ])
 def test_bluray_disc_facts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                           caplog: pytest.LogCaptureFixture,
                            lookup_enabled: bool, roles: dict[str, Role] | str | None,
                            outcome: str) -> None:
     """#250: every source of a disc carries the disc's name, its TheDiscDB hash
@@ -972,8 +973,11 @@ def test_bluray_disc_facts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 
     monkeypatch.setattr(sources, "_open_disc", open_disc)
     monkeypatch.setattr(sources.lookup, "disc_roles", disc_roles)
+    caplog.set_level(logging.INFO, logger="bd3d_fs")
     found = BlurayDiscSource.all_on(str(iso), lookup_enabled=lookup_enabled)
     [(name, content_hash, lookup_outcome)] = _disc_facts(found)
+    if outcome == "failed":
+        assert "TheDiscDB not reachable, using the offline names" in caplog.text
     assert name == "Rick_and_Morty_Staffel1"      # the disc's own name, as a movie gets it
     assert content_hash is not None and len(content_hash) == 32
     assert lookup_outcome == outcome

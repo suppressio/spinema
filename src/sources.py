@@ -581,11 +581,12 @@ def _online_roles(path: str, content_hash: str, ids: list[str]
                   ) -> dict[str, lookup.Role] | None:
     """What TheDiscDB knows of a disc's titles (Blu-ray playlists or DVD title
     numbers) for --lookup (#84, #69), by the disc's content hash: their roles (main
-    movie, episode, extra) and titles. Empty on no match or any problem: the offline
-    choice and naming (#27) keep going either way, logged here once instead of
-    failing the disc over it. None when TheDiscDB could not be asked."""
+    movie, episode, extra) and titles. Empty on no match, None when TheDiscDB
+    could not be asked: the offline choice and naming (#27) keep going either way,
+    logged here once instead of failing the disc over it."""
     roles = lookup.disc_roles(content_hash, ids)
-    log.info("%s: %s", path, "found on TheDiscDB" if roles else
+    log.info("%s: %s", path, "TheDiscDB not reachable, using the offline names"
+             if roles is None else "found on TheDiscDB" if roles else
              "nothing found on TheDiscDB, using the offline names")
     return roles
 

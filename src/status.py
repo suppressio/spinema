@@ -62,6 +62,15 @@ class DriveReport:
     retrying: bool = False
 
 
+def _clean[T](value: T) -> T | str:
+    """Text as valid UTF-8 for any reader: a lone surrogate (a path decoded with
+    surrogateescape, in an error message) becomes "?", which strict JSON
+    parsers accept, instead of an escaped surrogate they reject."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode("utf-8")
+    return value
+
+
 class StatusFile:
     """The status file of this run: written at once on creation, then on every
     report() and heartbeat(); stopped() marks the program gone. Thread-safe: each
@@ -100,7 +109,8 @@ class StatusFile:
     def _write(self) -> None:
         data = {"schema": SCHEMA, "pid": self._pid, "running": self._running,
                 "updated": self._clock(),
-                "drives": {d: asdict(r) for d, r in self._drives.items()}}
+                "drives": {_clean(d): {k: _clean(v) for k, v in asdict(r).items()}
+                           for d, r in self._drives.items()}}
         tmp: str | None = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)

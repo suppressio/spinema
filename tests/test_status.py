@@ -114,10 +114,11 @@ def test_rename_retried_while_a_reader_holds_the_file(tmp_path: Path,
 
 def test_odd_text_in_a_message_is_not_fatal(tmp_path: Path) -> None:
     # an error message can carry a lone surrogate (a path decoded with
-    # surrogateescape): written escaped, never an exception out of report()
+    # surrogateescape): replaced, so the file stays valid UTF-8 for any reader,
+    # and never an exception out of report()
     path = tmp_path / "status.json"
     status = StatusFile(path, pid=42, clock=lambda: 1000.0)
     status.report("/dev/sr0", DriveReport("error", message="bad \udcff name"))
     drives = read(path)["drives"]
     assert isinstance(drives, dict)
-    assert drives["/dev/sr0"]["message"] == "bad \udcff name"
+    assert drives["/dev/sr0"]["message"] == "bad ? name"
