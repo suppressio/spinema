@@ -8,6 +8,7 @@ import shutil
 import socket
 import sys
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar, override
@@ -43,6 +44,7 @@ from sources import (
     BlurayDiscSource,
     DvdSource,
     MkvSource,
+    Source,
     SubTrack,
     _content_hash,
     _episode_name,
@@ -939,6 +941,64 @@ def test_bluray_lookup_no_titles_found_keeps_offline_naming(
 
     assert [s.name for s in found] == ["S01E01 - Rick and Morty", "S01E02 - Rick and Morty"]
     assert "nothing found on TheDiscDB, using the offline names" in caplog.text
+
+
+def _disc_facts(found: Sequence[Source]) -> set[tuple[str, str | None, str]]:
+    """What the status file (#250) shows of a disc, the same on every source of it."""
+    return {(s.disc_name, s.content_hash, s.lookup_outcome) for s in found}
+
+
+@pytest.mark.parametrize(("lookup_enabled", "roles", "outcome"), [
+    (False, None, "not_run"),        # no --lookup: the hash all the same, no network
+    (True, {"00001": Role(None, "Pilot", None, None)}, "found"),
+    (True, {}, "not_found"),
+])
+def test_bluray_disc_facts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                           lookup_enabled: bool, roles: dict[str, Role] | None,
+                           outcome: str) -> None:
+    """#250: every source of a disc carries the disc's name, its TheDiscDB hash
+    (computed with or without --lookup) and the lookup outcome, for the tray."""
+    iso = tmp_path / "disc.iso"
+    iso.write_text("")
+    disc = _two_episode_disc("Rick_and_Morty_Staffel1 - Blu-ray", "RICK_AND_MORTY_S1")
+
+    def open_disc(path: str) -> tuple[MultiEpisodeBluray, DiscInfo, dict[str, str]]:
+        return disc, disc.info(), {}
+
+    def disc_roles(content_hash: str, playlists: list[str]) -> dict[str, Role]:
+        assert roles is not None, "no --lookup: TheDiscDB must not be asked"
+        return roles
+
+    monkeypatch.setattr(sources, "_open_disc", open_disc)
+    monkeypatch.setattr(sources.lookup, "disc_roles", disc_roles)
+    found = BlurayDiscSource.all_on(str(iso), lookup_enabled=lookup_enabled)
+    [(name, content_hash, lookup_outcome)] = _disc_facts(found)
+    assert name == "Rick_and_Morty_Staffel1"      # the disc's own name, as a movie gets it
+    assert content_hash is not None and len(content_hash) == 32
+    assert lookup_outcome == outcome
+
+
+def test_bluray_disc_facts_single_title_not_looked_up(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """One title: nothing to choose, so no query even with --lookup; the hash is
+    still there, for the tray's TheDiscDB link."""
+    iso = tmp_path / "disc.iso"
+    iso.write_text("")
+    disc = _two_episode_disc("Movie", "MOVIE")
+    del disc.playlists["00002"]
+
+    def open_disc(path: str) -> tuple[MultiEpisodeBluray, DiscInfo, dict[str, str]]:
+        return disc, disc.info(), {}
+
+    def fail(*args: object) -> dict[str, Role]:
+        raise AssertionError("one title: no query")
+
+    monkeypatch.setattr(sources, "_open_disc", open_disc)
+    monkeypatch.setattr(sources.lookup, "disc_roles", fail)
+    [(name, content_hash, outcome)] = _disc_facts(
+        BlurayDiscSource.all_on(str(iso), lookup_enabled=True))
+    assert (name, outcome) == ("Movie", "not_run")
+    assert content_hash is not None
 
 
 # the real Rick_Morty_S1 disc (#94): size of each BDMV/STREAM/000NN.m2ts, from
@@ -2307,6 +2367,16 @@ def test_dvd_lookup_titles_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
     found = _dvd_roles(monkeypatch, tmp_path, {"01": Role(None, "Truth Be Told", None, None)})
     assert [s.name for s in found] == ["S01E01 - Alias - Truth Be Told", "S01E02 - Alias",
                                        "S01E03 - Alias"]
+
+
+@pytest.mark.parametrize(("roles", "outcome"), [
+    (None, "not_run"), ({"01": Role(None, "Truth Be Told", None, None)}, "found"),
+    ({}, "not_found")])
+def test_dvd_disc_facts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                        roles: dict[str, Role] | None, outcome: str) -> None:
+    """#250 on DVD: the disc's name, its hash with or without --lookup, the outcome."""
+    found = _dvd_roles(monkeypatch, tmp_path, roles)
+    assert _disc_facts(found) == {("Alias S1", lookup.content_hash(ALIAS_FILES), outcome)}
 
 
 def test_dvd_lookup_encrypted_later_disc_still_checked(monkeypatch: pytest.MonkeyPatch,

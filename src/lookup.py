@@ -23,9 +23,13 @@ import logging
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 log = logging.getLogger("bd3d_fs")
+
+# what TheDiscDB said of a disc, for the status file (#250): "not_run" when it was
+# not asked (no --lookup, a single title, no hash)
+type Outcome = Literal["found", "not_found", "not_run"]
 
 TIMEOUT = 8.0  # seconds: a small JSON request on the LAN's uplink
 

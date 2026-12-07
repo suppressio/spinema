@@ -52,6 +52,11 @@ class _Disc:
     def read_file(self, path: str) -> bytes:
         return path.encode()
 
+    def list_dir(self, path: str) -> list[str]:
+        # not in a structure dump: the content hash (#250) is left out, as on a
+        # disc whose listing cannot be read
+        raise OSError(f"recorded: no listing of {path}")
+
     def ifo(self, vts: int) -> bytes:
         return str(vts).encode()
 

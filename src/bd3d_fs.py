@@ -44,6 +44,7 @@ from library import HEAVY_DIR, LIGHT_DIR, MULTI_AUDIO_DIR, Library, Shelf
 from osplatform import DriveStatus, default_program_log, default_temp_dir, drive_status, list_drives
 from pipeline import ENCODERS, pick_encoder
 from sources import Source, UnsupportedDiscError, discover, dump_structure, open_disc
+from status import FILE_NAME, HEARTBEAT, DriveReport, StatusFile
 from tree import FileEntry, Tree
 
 log = logging.getLogger("bd3d_fs")
@@ -114,13 +115,31 @@ WORKERS_JOIN = 10                    # seconds to wait at exit for a drive still
 library_changing = threading.Lock()
 
 
+def status_file_path() -> Path:
+    """The status file the tray reads (#250): next to the program's default log,
+    wherever --log points, so the tray always finds it."""
+    return default_program_log().parent / FILE_NAME
+
+
+def ready_report(found: list[Source]) -> DriveReport:
+    """The status file's view of an opened disc (#250): its facts are the same on
+    every source of it."""
+    if not found:
+        return DriveReport("ready")
+    first = found[0]
+    return DriveReport("ready", title=first.disc_name or first.name,
+                       content_hash=first.content_hash, lookup=first.lookup_outcome)
+
+
 def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
-                lookup_enabled: bool, stop: threading.Event) -> None:
-    """A movie appears when a disc is inserted and disappears when it is ejected."""
+                lookup_enabled: bool, status_file: StatusFile, stop: threading.Event) -> None:
+    """A movie appears when a disc is inserted and disappears when it is ejected;
+    the status file (#250) follows along."""
     entries: list[FileEntry] = []
     state = "empty"                  # empty -> loaded / failed -> (eject) -> empty
     gone = attempts = 0
     retry_at = 0.0
+    status_file.report(device, DriveReport("empty"))
     while not stop.is_set():
         status = drive_status(device)
         gone = gone + 1 if status == DriveStatus.EMPTY else 0
@@ -130,6 +149,7 @@ def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
             attempts += 1
             log.info("%s: %s", device, "disc inserted, opening it" if state == "empty"
                      else f"opening it again (attempt {attempts} of {OPEN_ATTEMPTS})")
+            status_file.report(device, DriveReport("scanning"))
             try:
                 found = open_disc(device, audio_langs, lookup_enabled=lookup_enabled)
                 with library_changing:
@@ -137,12 +157,15 @@ def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
                         return           # tearing the library down, add nothing to it
                     entries = [e for source in found for e in library.add(source)]
                 state = "loaded"
+                status_file.report(device, ready_report(found))
             # whatever goes wrong with one disc (cannot decrypt, not ready yet, a
             # read error, a structure the parsers do not expect) must not stop the
             # program; a few more attempts, then it waits for the disc to be ejected
             except Exception as e:  # noqa: BLE001
                 # pathless (AACS) and path-bearing ("no title found", CSS) errors alike
-                log.info("%s: %s", device, str(e).removeprefix(f"{device}: "))
+                reason = str(e).removeprefix(f"{device}: ")
+                log.info("%s: %s", device, reason)
+                status_file.report(device, DriveReport("error", message=reason))
                 if isinstance(e, UnsupportedDiscError):
                     # a definitive rejection (e.g. BD+ this program cannot decrypt), not a
                     # slow or flaky drive: retrying would only repeat the same rejection
@@ -157,9 +180,17 @@ def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
                     return
                 library.remove(entries)
             entries, state, attempts = [], "empty", 0
+            status_file.report(device, DriveReport("empty"))
         elif status == DriveStatus.UNKNOWN:
             log.debug("%s: drive status %s, ignored", device, status)
         stop.wait(3)
+
+
+def status_heartbeat(status_file: StatusFile, stop: threading.Event) -> None:
+    """Rewrites the status file now and then (#250): a file that stops changing
+    tells the tray the program is gone, even after a crash."""
+    while not stop.wait(HEARTBEAT):
+        status_file.heartbeat()
 
 
 def idle_watchdog(tree: Tree, stop: threading.Event) -> None:
@@ -185,6 +216,9 @@ def terminate_on_signal(stop: threading.Event, use_fuse: bool) -> None:
 def run(tree: Tree, library: Library, drives: list[str], audio_langs: list[str] | None,
         use_fuse: bool, lookup_enabled: bool) -> None:
     stop = threading.Event()
+    # the tray's view of this run (#250): written from now on, marked stopped on the
+    # way out, however run() ends
+    status = StatusFile(status_file_path())
     failed: list[Exception] = []
 
     def worker(target: Callable[..., None], *args: object) -> None:
@@ -198,9 +232,12 @@ def run(tree: Tree, library: Library, drives: list[str], audio_langs: list[str] 
 
     terminate_on_signal(stop, use_fuse)
     threads = [threading.Thread(target=worker, args=(idle_watchdog, tree), daemon=True,
-                                name="idle watchdog")]
+                                name="idle watchdog"),
+               threading.Thread(target=worker, args=(status_heartbeat, status), daemon=True,
+                                name="status heartbeat")]
     threads += [threading.Thread(target=worker,
-                                 args=(watch_drive, device, library, audio_langs, lookup_enabled),
+                                 args=(watch_drive, device, library, audio_langs, lookup_enabled,
+                                       status),
                                  daemon=True, name=device)
                 for device in drives]
     for t in threads:
@@ -223,6 +260,7 @@ def run(tree: Tree, library: Library, drives: list[str], audio_langs: list[str] 
             t.join(WORKERS_JOIN)
             if t.is_alive():
                 log.info("%s: still busy, not waited for", t.name)
+        status.stopped()             # a watcher still busy reports nothing after this
     if failed:
         raise failed[0]
 
