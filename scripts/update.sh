@@ -50,6 +50,13 @@ if [ ! -x "$PREFIX/bin/edge264mvc_test" ] || [ "$(cat "$PREFIX/bin/edge264.commi
     exec "$REPO_DIR/scripts/install.sh" ${share:+--share "$share"}
 fi
 
+# the share tool (#235), which install.sh installs: an install from before it has
+# none. Not with --share dlna (no Samba share), nor when a .deb owns the install
+# (it ships its own in /usr/sbin). Before the up-to-date exit, so it always lands.
+if [ "$share" != dlna ] && ! dpkg -S "$PREFIX" >/dev/null 2>&1; then
+    sudo install -m 755 "$REPO_DIR/scripts/spinema-share" /usr/local/sbin/spinema-share
+fi
+
 if [ "$old" = "$new" ]; then
     echo "Already up to date ($new)."
     exit 0

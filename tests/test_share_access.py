@@ -78,10 +78,31 @@ def test_switching_needs_root(tmp_path: Path) -> None:
 
 
 def test_install_keeps_the_mode_and_never_asks_again() -> None:
-    """update.sh re-runs install.sh without --share-access: the mode stays."""
+    """update.sh may re-run install.sh without --share-access: the mode stays."""
     assert "--share-access" in INSTALL
     assert 'spinema-share" status)' in INSTALL
     assert "spinema-share password --keep" in INSTALL
+
+
+def test_update_installs_the_tool() -> None:
+    """update.sh runs install.sh only when needed: an install from before the tool
+    (v1.7) gets it from update.sh, or `sudo spinema-share` is not there (#235)."""
+    update = (ROOT / "scripts/update.sh").read_text(encoding="utf-8")
+    copy = update.index('scripts/spinema-share" /usr/local/sbin/spinema-share')
+    # after the "already up to date" exit would skip it on the next run: before it
+    assert copy < update.index('echo "Already up to date')
+    block = update[update.rindex("\nif ", 0, copy):copy]
+    assert '"$share" != dlna' in block      # no Samba share, no tool (as install.sh)
+    assert 'dpkg -S "$PREFIX"' in block     # a .deb ships its own in /usr/sbin
+
+
+def test_switch_closes_the_open_sessions() -> None:
+    """A reload applies to new sessions only: a guest already reading would keep
+    reading after the switch to password (seen on a real player, #235)."""
+    tool = TOOL.read_text(encoding="utf-8")
+    close = tool.index("smbcontrol smbd close-share Spinema")
+    assert tool.index("systemctl reload smbd") < close
+    assert close < tool.index('echo "spinema-share: [Spinema] is now')
 
 
 def test_deb_keeps_the_mode_across_postinst() -> None:

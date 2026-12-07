@@ -105,4 +105,10 @@ testparm -s "$conf" >/dev/null 2>&1 || { echo "spinema-share: $conf check failed
 if [ -d /run/systemd/system ] && systemctl is-active --quiet smbd 2>/dev/null; then
     systemctl reload smbd
 fi
+# the new rules hold for new sessions only: a guest already connected would keep
+# reading after the switch to password. Closing the share makes every client
+# connect again, under the new rules. Nothing to close when smbd is not running.
+if command -v smbcontrol >/dev/null 2>&1; then
+    smbcontrol smbd close-share Spinema >/dev/null 2>&1 || true
+fi
 echo "spinema-share: [Spinema] is now $mode"
