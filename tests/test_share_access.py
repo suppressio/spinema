@@ -89,11 +89,13 @@ def test_update_installs_the_tool() -> None:
     (v1.7) gets it from update.sh, or `sudo spinema-share` is not there (#235)."""
     update = (ROOT / "scripts/update.sh").read_text(encoding="utf-8")
     copy = update.index('scripts/spinema-share" /usr/local/sbin/spinema-share')
-    # after the "already up to date" exit would skip it on the next run: before it
+    # placed after the "Already up to date" exit, it would never run on an install
+    # whose program is already current
     assert copy < update.index('echo "Already up to date')
     block = update[update.rindex("\nif ", 0, copy):copy]
     assert '"$share" != dlna' in block      # no Samba share, no tool (as install.sh)
     assert 'dpkg -S "$PREFIX"' in block     # a .deb ships its own in /usr/sbin
+    assert "cmp -s" in block                # no sudo prompt when nothing changed
 
 
 def test_switch_closes_the_open_sessions() -> None:
@@ -118,3 +120,53 @@ def test_deb_purge_removes_the_user_before_its_group() -> None:
 def test_docker_password_comes_from_the_environment() -> None:
     assert "SMB_ACCESS" in ENTRYPOINT and "SMB_PASSWORD" in ENTRYPOINT
     assert ENTRYPOINT.index("spinema-share") < ENTRYPOINT.index("smbd --foreground")
+
+
+def _switch(tmp_path: Path, conf: str, *args: str, stdin: str = "",
+            smbcontrol_fails: bool = False) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Runs a switch as if root, with the system tools replaced by stubs that record."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "calls"
+    stubs = {
+        "id": 'case "$1" in -u) echo 0;; *) exit 0;; esac',
+        "pdbedit": 'echo "spinema:997:"',
+        "smbcontrol": "exit 1" if smbcontrol_fails else ":",
+    }
+    for name in ("smbpasswd", "useradd", "testparm", "systemctl", *stubs):
+        script = bin_dir / name
+        body = stubs.get(name, ":")
+        script.write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\n{body}\n', encoding="utf-8")
+        script.chmod(0o755)
+    path = tmp_path / "smb.conf"
+    path.write_text(conf, encoding="utf-8")
+    env = {**os.environ, "SPINEMA_SMB_CONF": str(path), "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    result = subprocess.run(["/bin/sh", str(TOOL), *args], input=stdin, capture_output=True,
+                            text=True, env=env, check=False)
+    calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return result, calls
+
+
+@pytest.mark.parametrize(
+    ("conf", "args", "stdin", "closes"),
+    [
+        (GUEST, ("password",), "secret\n", True),         # guest -> password
+        (PASSWORD, ("guest",), "", True),                 # password -> guest
+        (PASSWORD, ("password",), "new\n", True),         # a new password
+        # .deb upgrade / dpkg-reconfigure: nothing changes, no player is cut off
+        (PASSWORD, ("password", "--keep"), "", False),
+        (GUEST, ("guest",), "", False),
+    ],
+)
+def test_closes_the_share_only_when_access_changes(
+        tmp_path: Path, conf: str, args: tuple[str, ...], stdin: str, closes: bool) -> None:
+    result, calls = _switch(tmp_path, conf, *args, stdin=stdin)
+    assert result.returncode == 0, result.stderr
+    assert ("smbcontrol smbd close-share Spinema" in calls) is closes, calls
+
+
+def test_a_failed_close_does_not_fail_the_switch(tmp_path: Path) -> None:
+    """Docker runs it before smbd starts: nothing to close, and set -e must not stop it."""
+    result, calls = _switch(tmp_path, GUEST, "password", stdin="secret\n", smbcontrol_fails=True)
+    assert result.returncode == 0, result.stderr
+    assert "smbcontrol smbd close-share Spinema" in calls

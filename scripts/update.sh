@@ -52,8 +52,10 @@ fi
 
 # the share tool (#235), which install.sh installs: an install from before it has
 # none. Not with --share dlna (no Samba share), nor when a .deb owns the install
-# (it ships its own in /usr/sbin). Before the up-to-date exit, so it always lands.
-if [ "$share" != dlna ] && ! dpkg -S "$PREFIX" >/dev/null 2>&1; then
+# (it ships its own in /usr/sbin). Before the up-to-date exit, so it always lands;
+# sudo only when it differs, so an up-to-date run asks for nothing.
+if [ "$share" != dlna ] && ! dpkg -S "$PREFIX" >/dev/null 2>&1 \
+        && ! cmp -s "$REPO_DIR/scripts/spinema-share" /usr/local/sbin/spinema-share; then
     sudo install -m 755 "$REPO_DIR/scripts/spinema-share" /usr/local/sbin/spinema-share
 fi
 
