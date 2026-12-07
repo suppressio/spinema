@@ -46,6 +46,8 @@ if [ "$mode" = status ]; then current; exit 0; fi
 
 [ "$(id -u)" -eq 0 ] || { echo "spinema-share: run it as root (sudo spinema-share $mode)" >&2; exit 1; }
 has_share || { echo "spinema-share: no [Spinema] share in $conf" >&2; exit 1; }
+before=$(current)
+new_password=
 
 # Rewrites the [Spinema] section's access lines ($1: the lines to put right after
 # its header), keeping every other line and section as it is.
@@ -93,7 +95,7 @@ case "$mode" in
             useradd --system --gid nogroup --no-create-home --home-dir /nonexistent \
                 --shell /usr/sbin/nologin --comment "Reads the Spinema share" "$user"
         fi
-        if [ -z "$keep" ] || ! samba_user_exists; then set_password; fi
+        if [ -z "$keep" ] || ! samba_user_exists; then set_password; new_password=1; fi
         rewrite "   guest ok = no
    valid users = $user
 "
@@ -107,8 +109,10 @@ if [ -d /run/systemd/system ] && systemctl is-active --quiet smbd 2>/dev/null; t
 fi
 # the new rules hold for new sessions only: a guest already connected would keep
 # reading after the switch to password. Closing the share makes every client
-# connect again, under the new rules. Nothing to close when smbd is not running.
-if command -v smbcontrol >/dev/null 2>&1; then
+# connect again, under the new rules. Only on a change: a .deb upgrade re-runs
+# "password --keep", which must not cut off a movie. Nothing to close when smbd
+# is not running (Docker starts it after this).
+if { [ "$before" != "$mode" ] || [ -n "$new_password" ]; } && command -v smbcontrol >/dev/null 2>&1; then
     smbcontrol smbd close-share Spinema >/dev/null 2>&1 || true
 fi
 echo "spinema-share: [Spinema] is now $mode"
