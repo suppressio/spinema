@@ -281,9 +281,12 @@ function Revoke-Read {
 # for new opens only: a guest streaming a movie went on reading after the switch to
 # password (seen on the VM). Its client connects again, under the new rules.
 function Close-OpenFiles {
-    $root = $ShareDir.TrimEnd('\') + '\'
-    $open = @(Get-SmbOpenFile | Where-Object {
-        $_.Path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) })
+    # No Server service, nothing open: nothing to close (remove must still succeed).
+    # Path can be empty (named pipes); the share root itself has no trailing \.
+    $dir = $ShareDir.TrimEnd('\')
+    $open = @(Get-SmbOpenFile -ErrorAction SilentlyContinue | Where-Object {
+        $path = [string]$_.Path
+        $path -ieq $dir -or $path.StartsWith("$dir\", [StringComparison]::OrdinalIgnoreCase) })
     if (-not $open.Count) { return }
     $sessions = @($open | ForEach-Object { $_.SessionId } | Sort-Object -Unique)
     $open | Close-SmbOpenFile -Force -ErrorAction SilentlyContinue

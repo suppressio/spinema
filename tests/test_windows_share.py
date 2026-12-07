@@ -178,6 +178,9 @@ def test_switch_closes_what_is_open_on_the_share() -> None:
     publish = _function("Publish-Share")
     assert publish.index("New-SmbShare") < publish.index("Close-OpenFiles")
     assert "Close-OpenFiles" in _function("Unpublish-Share")
+    # never the reason a mode fails: no Server service, an open without a path
+    assert "Get-SmbOpenFile -ErrorAction SilentlyContinue" in close
+    assert "[string]$_.Path" in close
 
 
 def test_status_hint_names_the_full_path() -> None:
