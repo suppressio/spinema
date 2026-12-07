@@ -3,9 +3,12 @@ name: Windows installer
 # Builds the Windows installer (scripts/build-windows-installer.sh, #232): the tree
 # scripts/build-windows-files.sh assembles, the launcher, the WinFsp MSI, compiled
 # with makensis into spinema-installer.exe (scripts/windows/spinema-installer.nsi).
-# Kept as the spinema-windows-installer artifact. Installing it and reading a real
+# Kept as the spinema-windows-installer artifact, and attached to a published release
+# (#260), as deb.yml does with the .deb. Installing it and reading a real
 # disc needs a Windows VM: see docs/DEVELOPMENT.md.
 on:
+  release:
+    types: [published]
   workflow_dispatch:
   push:
     branches: [next]
@@ -53,3 +56,19 @@ jobs:
           name: spinema-windows-installer
           path: dist/windows/spinema-installer.exe
           if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'release' && github.event.action == 'published'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: spinema-windows-installer
+          path: dist
+      - name: Attach installer to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" dist/spinema-installer.exe --clobber --repo "$GITHUB_REPOSITORY"
