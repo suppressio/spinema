@@ -44,6 +44,7 @@ import dvd
 import lookup
 from bdmv import Clip, PlayItem, m2ts_seek, parse_clpi, parse_mpls, ssif_seek
 from langs import lang as to_lang
+from lookup import Outcome
 from osplatform import has_library, load_makemkv
 
 log = logging.getLogger("bd3d_fs")
@@ -115,6 +116,13 @@ class Source(ABC):
     # there is none, and ffmpeg then falls back to 720x576: they came out small,
     # half-way up on the left. Blu-ray PGS are always 1920x1080.
     sub_canvas: str = "1920x1080"
+
+    # what the status file shows of the disc (#250), the same on each of its sources:
+    # its own name (before any episode naming), TheDiscDB's fingerprint (computed with
+    # or without --lookup, from file sizes alone) and what TheDiscDB said of it
+    disc_name: str = ""
+    content_hash: str | None = None
+    lookup_outcome: Outcome = "not_run"
 
     def drawn_sub(self) -> SubtitleTrack:
         """The subtitle track drawn into this file (only called when there is one)."""
@@ -580,6 +588,31 @@ def _online_roles(path: str, content_hash: str | None, ids: list[str]
     return roles
 
 
+@dataclass
+class _DiscFacts:
+    """What all_on() learns of a disc for the status file (#250), stamped on every
+    source it returns."""
+    content_hash: str | None = None
+    outcome: Outcome = "not_run"
+
+    def stamp[S: Source](self, found: list[S]) -> list[S]:
+        for source in found:
+            source.content_hash, source.lookup_outcome = self.content_hash, self.outcome
+        return found
+
+
+def _lookup(path: str, facts: _DiscFacts, ids: list[str], enabled: bool
+            ) -> dict[str, lookup.Role]:
+    """--lookup (#84, #69): TheDiscDB's roles for `ids`, recording the outcome in
+    `facts`. Not asked without --lookup, for a single title (nothing to choose) or
+    without a hash."""
+    if not (enabled and len(ids) >= 2 and facts.content_hash):
+        return {}
+    roles = _online_roles(path, facts.content_hash, ids)
+    facts.outcome = "found" if roles else "not_found"
+    return roles
+
+
 def _is_3d(items: list[PlayItem] | None) -> bool:
     return bool(items) and all(it.dep_clip for it in items or [])
 
@@ -826,6 +859,14 @@ class BlurayDiscSource(DiscSource):
     @classmethod
     def all_on(cls, path: str, audio_langs: list[str] | None = None, *,
               lookup_enabled: bool = False) -> list[Source]:
+        """One source per episode when the disc holds a TV series; one source otherwise
+        (see _all_on), each carrying the disc's facts for the status file (#250)."""
+        facts = _DiscFacts()
+        return facts.stamp(cls._all_on(path, audio_langs, lookup_enabled, facts))
+
+    @classmethod
+    def _all_on(cls, path: str, audio_langs: list[str] | None, lookup_enabled: bool,
+                facts: _DiscFacts) -> list[Source]:
         """One source per episode when the disc holds a TV series; one source otherwise.
 
         A single bd_open (+ AACS handshake) for the whole disc, kept open while every
@@ -863,9 +904,9 @@ class BlurayDiscSource(DiscSource):
             # nor weigh in the play-all, dedup and episode checks below
             titles = [t for t in titles if t.playlist not in malformed]
 
-            # one title: nothing to choose, no query
-            roles = _online_roles(path, _content_hash(disc), [t.playlist for t in titles]) \
-                if lookup_enabled and len(titles) >= 2 else {}
+            # one title: nothing to choose, no query (_lookup); the hash all the same
+            facts.content_hash = _content_hash(disc)
+            roles = _lookup(path, facts, [t.playlist for t in titles], lookup_enabled)
             choice = _choice_by_role(
                 titles, roles, key=lambda t: t.playlist, sig=lambda t: sigs[t.playlist],
                 is_3d=lambda t: _is_3d(items_by_playlist.get(t.playlist)), has_3d=info.has_3d)
@@ -989,7 +1030,7 @@ class BlurayDiscSource(DiscSource):
             self.category, self.name_suffix, self.frame_size = "Blu-ray", "", "1920x1080"
             self.quality_key = "2d"
         label = info.volume_id.replace("_", " ").title()
-        self.name = _safe_name(info.name or label)
+        self.name = self.disc_name = _safe_name(info.name or label)
         if _episode:  # extras (#39) are numbered apart and go in Extra/
             self.name, self.subfolder = _episode_name(self.name, [info.name, label],
                                                       _episode, _extra, _online_title,
@@ -1076,7 +1117,8 @@ class DvdSource(DiscSource):
         with dvd.Dvd(path) as disc:
             parsed = dvd.all_titles(disc)
         try:
-            return cls._sources(path, parsed, audio_langs, lookup_enabled)
+            facts = _DiscFacts(content_hash=_dvd_content_hash(path))
+            return facts.stamp(cls._sources(path, parsed, audio_langs, lookup_enabled, facts))
         except DvdError:
             raise
         except OSError as e:
@@ -1087,16 +1129,14 @@ class DvdSource(DiscSource):
 
     @classmethod
     def _sources(cls, path: str, parsed: list[dvd.DvdTitle], audio_langs: list[str] | None,
-                 lookup_enabled: bool) -> list["DvdSource"]:
+                 lookup_enabled: bool, facts: _DiscFacts) -> list["DvdSource"]:
         def key(t: dvd.DvdTitle) -> str:
             return f"{t.number:02d}"
 
         chosen = dvd.choose_titles(parsed)
         # a title with no cell (a copy-protection dummy) cannot play, whatever its role
         playable = [t for t in parsed if t.cells]
-        roles: dict[str, lookup.Role] = {}
-        if lookup_enabled and len(playable) >= 2:
-            roles = _online_roles(path, _dvd_content_hash(path), [key(t) for t in playable])
+        roles = _lookup(path, facts, [key(t) for t in playable], lookup_enabled)
         choice = _choice_by_role(
             playable, roles, key=key, sig=lambda t: (t.vts, t.cells[0].first if t.cells else 0),
             is_3d=lambda _: False, has_3d=False)
@@ -1151,7 +1191,8 @@ class DvdSource(DiscSource):
         self._lock = threading.Lock()
         self._ifo_copy: str | None = None
         self.fallback_name = not label
-        self.name = _safe_name(label.replace("_", " ").title()) if label else f"DVD-{fingerprint}"
+        self.name = self.disc_name = \
+            _safe_name(label.replace("_", " ").title()) if label else f"DVD-{fingerprint}"
         if episode:  # as on Blu-ray (#80): S01E02 / E02 - Show (Disc 1) / E02 - name
             self.name, self.subfolder = _episode_name(self.name, [self.name], episode, extra,
                                                       online_title, online_season)
