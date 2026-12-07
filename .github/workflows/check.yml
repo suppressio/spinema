@@ -15,6 +15,10 @@ permissions:
 
 jobs:
   check:
+    # a label other than macos changes nothing to check
+    if: >-
+      (github.event.action != 'labeled' && github.event.action != 'unlabeled')
+      || github.event.label.name == 'macos'
     strategy:
       fail-fast: false
       matrix:
