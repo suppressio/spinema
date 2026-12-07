@@ -34,6 +34,8 @@ In ogni caso la condivisione è in sola lettura, e il media server di Spinema (D
 & "C:\Program Files\Spinema\tools\spinema-share.ps1" restore    # le impostazioni del PC come prima di Spinema
 ```
 
+Un cambio chiude ciò che i dispositivi hanno aperto sulla condivisione: uno a metà film deve riaprirla, con la nuova scelta.
+
 ## Aggiornare
 
 Prima ferma Spinema (chiudi la sua finestra), poi esegui l'installer della versione nuova: sostituisce il programma e rimette le regole del firewall. La sua pagina *Network share* parte dalla scelta che corrisponde al PC com'è adesso. Se i dispositivi entrano come `spinema`, tieni *Change the whole PC to password protected sharing* e scrivi di nuovo la password (la stessa o una nuova): *Keep this PC's sharing as it is* toglierebbe l'utente `spinema`.

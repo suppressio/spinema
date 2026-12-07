@@ -34,6 +34,8 @@ In every case the share is read only, and Spinema's media server (DLNA, TCP 8201
 & "C:\Program Files\Spinema\tools\spinema-share.ps1" restore    # the PC's settings back as before Spinema
 ```
 
+A change closes what devices have open on the share: one in the middle of a movie has to open it again, under the new choice.
+
 ## Updating
 
 Stop Spinema first (close its window), then run the installer of the new version: it replaces the program and puts back the firewall rules. Its *Network share* page starts from the choice that matches the PC as it is now. If the devices log in as `spinema`, keep *Change the whole PC to password protected sharing* and type the password again (the same or a new one): *Keep this PC's sharing as it is* would remove the user `spinema`.

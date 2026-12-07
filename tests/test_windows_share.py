@@ -162,3 +162,26 @@ def test_file_sharing_partly_on_is_not_recorded_as_off() -> None:
 def test_firewall_profile_read_as_text() -> None:
     """A CIM enum: `$_.Profile -band 2` throws an invalid cast in PowerShell 5.1 (VM)."""
     assert "$_.Profile -band" not in TEXT
+
+
+def _function(name: str) -> str:
+    start = TEXT.index(f"function {name}")
+    return TEXT[start : TEXT.index("\n}", start)]
+
+
+def test_switch_closes_what_is_open_on_the_share() -> None:
+    """Recreating the share does not close handles already open: a guest streaming a
+    movie kept reading after the switch to password (seen on the VM, #236)."""
+    close = _function("Close-OpenFiles")
+    assert "Get-SmbOpenFile" in close and "Close-SmbOpenFile" in close
+    assert "Close-SmbSession" in close      # the sessions that held them log in again
+    publish = _function("Publish-Share")
+    assert publish.index("New-SmbShare") < publish.index("Close-OpenFiles")
+    assert "Close-OpenFiles" in _function("Unpublish-Share")
+
+
+def test_status_hint_names_the_full_path() -> None:
+    """The shortcut's window opens in System32, where the bare script name does not run
+    (seen on the VM, #236)."""
+    hint = next(line for line in _block("status").splitlines() if "Change it:" in line)
+    assert "$PSCommandPath" in hint

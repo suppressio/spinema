@@ -277,6 +277,21 @@ function Revoke-Read {
     }
 }
 
+# What a client has open on the share, and its session. A new share or new rights hold
+# for new opens only: a guest streaming a movie went on reading after the switch to
+# password (seen on the VM). Its client connects again, under the new rules.
+function Close-OpenFiles {
+    $root = $ShareDir.TrimEnd('\') + '\'
+    $open = @(Get-SmbOpenFile | Where-Object {
+        $_.Path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) })
+    if (-not $open.Count) { return }
+    $sessions = @($open | ForEach-Object { $_.SessionId } | Sort-Object -Unique)
+    $open | Close-SmbOpenFile -Force -ErrorAction SilentlyContinue
+    foreach ($id in $sessions) {
+        Close-SmbSession -SessionId $id -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Publish-Share([string]$Account) {
     # Cleared first: if a step below fails, status says none rather than the old mode.
     Clear-State 'ShareAccess'
@@ -288,11 +303,12 @@ function Publish-Share([string]$Account) {
     $name = if ($Account -eq $Everyone) { Get-AccountName $Everyone } else { "$env:COMPUTERNAME\$Account" }
     New-SmbShare -Name $ShareName -Path $ShareDir -ReadAccess $name `
         -Description 'Spinema: 3D discs as files' | Out-Null
+    Close-OpenFiles
 }
 
 function Unpublish-Share {
     Remove-SmbShare -Name $ShareName -Force -ErrorAction SilentlyContinue
-    if (Test-Path $ShareDir) { Revoke-Read }
+    if (Test-Path $ShareDir) { Revoke-Read; Close-OpenFiles }
 }
 
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
@@ -351,7 +367,8 @@ switch ($Mode) {
             $changes = @(Get-Changes)
             if ($changes.Count) { Write-Output "Changed by Spinema: $($changes -join '; ')" }
         }
-        Write-Output 'Change it: spinema-share.ps1 follow | guest | password | remove | restore'
+        # the full path: the Start menu shortcut's window opens in System32
+        Write-Output "Change it: & `"$PSCommandPath`" follow | guest | password | remove | restore"
     }
     'probe' {
         $current = Get-State 'ShareAccess'
