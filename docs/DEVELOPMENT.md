@@ -269,14 +269,14 @@ Per machine, as admin (`RequestExecutionLevel admin`). What it installs in `C:\P
 
 The uninstaller calls `spinema-share.ps1 remove` (the share and the user `spinema`; the PC's sharing settings stay), then `changes`: if Spinema had changed those settings it asks, default no and never in a silent uninstall, whether to run `restore`, which puts back the values the tool recorded before its first change under `HKLM\SOFTWARE\Spinema`. Then it deletes that key (in the 64-bit view) and the firewall rules; then the files, the shortcut and the registry's uninstall entry. WinFsp itself is left installed (other software may use it).
 
-GitHub runs the build in `debian:trixie` (`.github/workflows/windows-installer.yml`) on every pull request that touches it, and keeps `spinema-installer.exe` as the `spinema-windows-installer` artifact. Checked on the Windows 11 VM for #232 (2026-12-05/06), with the drive passed through: GUI and silent install, every choice of the share page, Predator 2 (AACS + BD+) and a CSS DVD read by the normal user (libdvdcss from the finish page), the share and DLNA reached from another machine without a firewall prompt, a silent uninstall, and `restore` run by hand. Not checked yet: the uninstaller's restore question in the GUI, and installing a new version over an old one.
+GitHub runs the build in `debian:trixie` (`.github/workflows/windows-installer.yml`) on every pull request that touches it, and keeps `spinema-installer.exe` as the `spinema-windows-installer` artifact; on a published release it also attaches it to the release (#260). Checked on the Windows 11 VM for #232 (2026-12-05/06), with the drive passed through: GUI and silent install, every choice of the share page, Predator 2 (AACS + BD+) and a CSS DVD read by the normal user (libdvdcss from the finish page), the share and DLNA reached from another machine without a firewall prompt, a silent uninstall, and `restore` run by hand. Not checked yet: the uninstaller's restore question in the GUI, and installing a new version over an old one.
 
 ---
 
 ## Releases
 
 1. Everything committed, `scripts/check.sh` clean, GitHub's check green.
-2. An annotated tag and the release: `git tag -a v1.2.0 -m v1.2.0 && git push origin v1.2.0`, then `gh release create v1.2.0` with the notes. GitHub attaches the `.deb` by itself (`.github/workflows/deb.yml`); the Windows installer is attached by hand for now: build it from the tag (`scripts/build-windows-installer.sh`, or the `spinema-windows-installer` artifact of the tag's run), then `gh release upload v1.2.0 spinema-installer.exe`.
+2. An annotated tag and the release: `git tag -a v1.2.0 -m v1.2.0 && git push origin v1.2.0`, then `gh release create v1.2.0` with the notes. GitHub attaches the `.deb` (`.github/workflows/deb.yml`) and `spinema-installer.exe` (`.github/workflows/windows-installer.yml`) by itself, built from the tag.
 3. `install.sh`, `update.sh` and the Docker image write the tag into a `version` file next to the program. Users update with `scripts/update.sh`.
 
 The version numbers follow what changes for users: a new feature or a new kind of disc is a minor release (1.1 → 1.2), a fix only is a patch (1.1.0 → 1.1.1).
