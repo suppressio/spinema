@@ -54,7 +54,8 @@ Come avviare il programma da un clone, dove stanno le cose nel codice, cosa cont
 | `src/didl.py` | DIDL-Lite (l'XML con cui si elencano i contenuti) e le buste SOAP di ContentDirectory (Browse) e ConnectionManager: solo costruzione di stringhe, nessun parser XML su input non fidato. |
 | `src/ssdp.py` | SSDP: risponde a M-SEARCH e manda NOTIFY ssdp:alive/byebye, così i renderer DLNA trovano il server senza conoscerne l'indirizzo. |
 | `src/dlna.py` | Collega http_server.py, didl.py e ssdp.py in un unico MediaServer: la descrizione del device, gli endpoint di controllo ContentDirectory/ConnectionManager, e l'avvio/stop del responder SSDP. |
-| `loaders/` | Le animazioni di caricamento incluse nel programma. Gli script Blender che le generano sono in [bluray3d-xr-loaders](https://github.com/suppressio/bluray3d-xr-loaders). |
+| `loaders/` | Le animazioni di caricamento incluse nel programma. Gli script Blender che le generano sono in [spinema-assets](https://github.com/suppressio/spinema-assets). |
+| `icons/` | L'icona della tray (`spinema.png`, `spinema.ico` con tutte le dimensioni per Windows), fatta da `icon_tray.py` in [spinema-assets](https://github.com/suppressio/spinema-assets); la tray ci disegna sopra i suoi stati (`src/tray_icon.py`). |
 | `tools/bdprobe.c` | La prima sonda del progetto (fase 0 della roadmap): apre un disco con libbluray e salva l'inizio del flusso 3D. |
 | `src/mfusepy.py` | Adapter FUSE vendored usato solo dal percorso Samba/both; viene caricato condizionalmente e parla con il runtime libfuse3 di sistema. |
 

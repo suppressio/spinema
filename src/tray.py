@@ -16,10 +16,10 @@ from pathlib import Path
 from typing import Any
 
 import osplatform
+import tray_icon
 from status import FILE_NAME
 from tray_model import (
     Controller,
-    IconState,
     LogWindow,
     Status,
     current_drive,
@@ -38,22 +38,6 @@ log = logging.getLogger("spinema-tray")
 
 POLL = 2.0          # seconds between two reads of the status file
 OPTIONS_FILE = "options.txt"
-COLORS: dict[IconState, str] = {"stopped": "#8a8a8a", "idle": "#3d7bd9", "busy": "#e0a020",
-                                "ready": "#2e9e4f", "error": "#d03b3b"}
-
-
-def icon_image(state: IconState) -> Any:  # noqa: ANN401  a PIL image
-    """A disc in the state's colour: a placeholder until the real icon (#254)."""
-    image_module: Any = importlib.import_module("PIL.Image")
-    draw_module: Any = importlib.import_module("PIL.ImageDraw")
-    size = 64
-    image = image_module.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw = draw_module.Draw(image)
-    draw.ellipse((2, 2, size - 3, size - 3), fill=COLORS[state], outline="#202020", width=2)
-    draw.ellipse((25, 25, size - 26, size - 26), fill=(0, 0, 0, 0), outline="#202020", width=2)
-    return image
-
-
 def open_file(path: Path) -> None:
     """In the user's default editor."""
     if osplatform.WINDOWS:
@@ -81,9 +65,11 @@ class Tray:
         self.shown = False
         self.drives = tuple(osplatform.list_drives())
         self.done = threading.Event()
+        self.base: Any = tray_icon.load()
         self.pystray: Any = importlib.import_module("pystray")
         self.icon: Any = self.pystray.Icon(
-            "spinema", icon_image(icon_state(self.status)), tooltip(self.status, self.t),
+            "spinema", tray_icon.render(self.base, icon_state(self.status)),
+            tooltip(self.status, self.t),
             menu=self.pystray.Menu(self.items))
 
     def read(self) -> Status:
@@ -108,7 +94,7 @@ class Tray:
             return
         self.shown = shown
         if status != self.status:
-            self.icon.icon = icon_image(icon_state(status))
+            self.icon.icon = tray_icon.render(self.base, icon_state(status))
             self.icon.title = tooltip(status, self.t)
         self.status, self.owned = status, owned
         self.icon.update_menu()
