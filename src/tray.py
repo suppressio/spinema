@@ -68,7 +68,9 @@ class Tray:
         self.status_path = osplatform.default_program_log().parent / FILE_NAME
         self.controller = Controller(
             options=osplatform.default_config_dir() / OPTIONS_FILE,
-            program=spinema_command(), popen=subprocess.Popen, status=self.read)
+            program=spinema_command(),
+            errors=osplatform.default_program_log().parent / "spinema-console.log",
+            popen=subprocess.Popen, status=self.read)
         self.status = self.read()
         self.owned = False
         self.drives = tuple(osplatform.list_drives())

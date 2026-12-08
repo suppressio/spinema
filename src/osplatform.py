@@ -85,6 +85,12 @@ _FILE_SHARE_WRITE = 0x00000002
 _OPEN_EXISTING = 3
 _FILE_ATTRIBUTE_NORMAL = 0x80
 _INVALID_HANDLE_VALUE = -1
+
+
+def _no_handle(handle: int | None) -> bool:
+    """CreateFileW failed: ctypes gives NULL as None and INVALID_HANDLE_VALUE as
+    an unsigned number (2**64 - 1 on 64-bit Python), -1 only from tests."""
+    return handle is None or handle == 0 or handle in (-1, 2**32 - 1, 2**64 - 1)
 _IOCTL_STORAGE_CHECK_VERIFY = 0x002D4800
 _ERROR_NOT_READY = 21
 _DRIVE_CDROM = 5
@@ -95,7 +101,7 @@ def _drive_status_windows(device: str) -> DriveStatus:
     handle = k.CreateFileW(f"\\\\.\\{device}", _GENERIC_READ,
                             _FILE_SHARE_READ | _FILE_SHARE_WRITE, None,
                             _OPEN_EXISTING, _FILE_ATTRIBUTE_NORMAL, None)
-    if handle in (0, _INVALID_HANDLE_VALUE):
+    if _no_handle(handle):
         return DriveStatus.UNKNOWN
     try:
         returned = wintypes.DWORD()
@@ -148,7 +154,7 @@ def _eject_windows(device: str) -> bool:
     handle = k.CreateFileW(f"\\\\.\\{device}", _GENERIC_READ,
                             _FILE_SHARE_READ | _FILE_SHARE_WRITE, None,
                             _OPEN_EXISTING, _FILE_ATTRIBUTE_NORMAL, None)
-    if handle in (0, _INVALID_HANDLE_VALUE):
+    if _no_handle(handle):
         return False
     try:
         returned = wintypes.DWORD()

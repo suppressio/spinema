@@ -824,10 +824,16 @@ def test_eject_windows_sends_eject_media(monkeypatch: pytest.MonkeyPatch) -> Non
     assert fake.calls.closed == [1]
 
 
-def test_eject_windows_cannot_open_is_false(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("handle", [None, 0, -1, 2**64 - 1, 2**32 - 1])
+def test_eject_windows_cannot_open_is_false(monkeypatch: pytest.MonkeyPatch,
+                                            handle: int | None) -> None:
+    """CreateFileW's HANDLE comes back from ctypes as None (NULL) or as the
+    unsigned INVALID_HANDLE_VALUE, never as -1."""
     monkeypatch.setattr(osplatform, "WINDOWS", True)
-    monkeypatch.setattr(osplatform, "kernel32", _fake_kernel32(handle=-1))
+    fake = _fake_kernel32(handle=handle)  # pyright: ignore[reportArgumentType]
+    monkeypatch.setattr(osplatform, "kernel32", fake)
     assert osplatform.eject("D:") is False
+    assert fake.calls.closed == []
 
 
 def test_config_dir_under_xdg_config_home(monkeypatch: pytest.MonkeyPatch,
