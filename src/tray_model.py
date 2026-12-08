@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 from status import HEARTBEAT, SCHEMA, STOP_ON_EOF
 
-__all__ = ["STOP_ON_EOF", "Controller", "Drive", "Entry", "IconState", "Status",
+__all__ = ["STOP_ON_EOF", "Controller", "Drive", "Entry", "IconState", "LogWindow", "Status",
            "current_drive", "eject_target", "icon_state", "language", "menu", "read_status",
            "spinema_command", "texts", "thediscdb_url", "tooltip"]
 
@@ -49,20 +49,22 @@ TEXTS: dict[str, dict[str, str]] = {
         "not_running": "Spinema is not running", "no_disc": "No disc",
         "scanning": "Reading the disc...", "error": "Error: {}",
         "start": "Start Spinema", "stop": "Stop Spinema",
-        "elsewhere": "Running (started elsewhere)", "eject": "Eject",
+        "elsewhere": "Running (started elsewhere)", "eject": "Eject disc",
         "open_thediscdb": "Open on TheDiscDB",
         "contribute": "Contribute this disc to TheDiscDB",
         "options": "Options...", "restart": "Restart Spinema", "output": "Show output",
+        "hide_output": "Hide output",
         "quit": "Quit",
     },
     "it": {
         "not_running": "Spinema non è avviato", "no_disc": "Nessun disco",
         "scanning": "Lettura del disco...", "error": "Errore: {}",
         "start": "Avvia Spinema", "stop": "Ferma Spinema",
-        "elsewhere": "Avviato altrove", "eject": "Espelli",
+        "elsewhere": "Avviato altrove", "eject": "Espelli disco",
         "open_thediscdb": "Apri su TheDiscDB",
         "contribute": "Aggiungi questo disco a TheDiscDB",
         "options": "Opzioni...", "restart": "Riavvia Spinema", "output": "Mostra output",
+        "hide_output": "Nascondi output",
         "quit": "Esci",
     },
 }
@@ -171,10 +173,14 @@ def eject_target(status: Status, drives: Sequence[str]) -> str | None:
     return known[0] if known else None
 
 
-def menu(status: Status, owned: bool, t: dict[str, str],
-         drives: Sequence[str]) -> list[Entry]:
+SEPARATOR = Entry("-", "", enabled=False)
+
+
+def menu(status: Status, owned: bool, t: dict[str, str], drives: Sequence[str],
+         output_visible: bool = False) -> list[Entry]:
     """The tray menu for this status; owned: the tray started this Spinema;
-    drives: this machine's optical drives (osplatform.list_drives())."""
+    drives: this machine's optical drives (osplatform.list_drives());
+    output_visible: the log window is open. Entries with key "-" are separators."""
     drive = current_drive(status) if status.running else None
     if owned:
         start_stop = Entry("start_stop", t["stop"])
@@ -185,13 +191,16 @@ def menu(status: Status, owned: bool, t: dict[str, str],
     found = drive is not None and drive.lookup == "found"
     return [
         Entry("title", _headline(status, t), enabled=False),
-        start_stop,
-        Entry("eject", t["eject"], enabled=eject_target(status, drives) is not None),
         Entry("thediscdb", t["open_thediscdb"] if found else t["contribute"],
               enabled=drive is not None and bool(drive.content_hash)),
-        Entry("options", t["options"]),
+        SEPARATOR,
+        start_stop,
         Entry("restart", t["restart"], enabled=owned),
-        Entry("output", t["output"], enabled=False),   # the log window comes with #252
+        Entry("eject", t["eject"], enabled=eject_target(status, drives) is not None),
+        SEPARATOR,
+        Entry("options", t["options"]),
+        Entry("output", t["hide_output"] if output_visible else t["output"]),
+        SEPARATOR,
         Entry("quit", t["quit"]),
     ]
 
@@ -318,3 +327,37 @@ class Controller:
                 return
             self.stop()
             self.start(check_status=False)
+
+
+class LogWindow:
+    """The "Show output" window (log_window.py, #252), a process of its own:
+    tkinter and pystray each want their process's main thread."""
+
+    def __init__(self, log: Path, title: str, popen: Callable[..., Process]) -> None:
+        self._command = [sys.executable, str(Path(__file__).with_name("log_window.py")),
+                         str(log), title]
+        self._popen = popen
+        self._process: Process | None = None
+
+    @property
+    def visible(self) -> bool:
+        """Open: closing it with its own button ends its process."""
+        return self._process is not None and self._process.poll() is None
+
+    def show(self) -> None:
+        """Opens it; one already open is replaced, so it comes to the front (a
+        window of another process cannot be raised the same way everywhere)."""
+        self.close()
+        flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        self._process = self._popen(self._command, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    creationflags=flags)
+
+    def close(self) -> None:
+        process, self._process = self._process, None
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(END_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                process.kill()

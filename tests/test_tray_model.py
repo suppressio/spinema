@@ -156,10 +156,19 @@ def test_menu_second_drive_with_the_disc(tmp_path: Path) -> None:
 
 
 def test_menu_order_and_italian() -> None:
+    """The disc, then Spinema, then the tray's own entries, apart (#252)."""
     it = tray_model.menu(Status(running=False, drives=()), False, tray_model.texts("it"), ())
-    assert [e.key for e in it] == ["title", "start_stop", "eject", "thediscdb", "options",
-                                  "restart", "output", "quit"]
-    assert it[1].label == "Avvia Spinema"
+    assert [e.key for e in it] == ["title", "thediscdb", "-", "start_stop", "restart", "eject",
+                                  "-", "options", "output", "-", "quit"]
+    assert it[3].label == "Avvia Spinema"
+
+
+def test_menu_output_shows_or_hides() -> None:
+    status = Status(running=False, drives=())
+    shown = tray_model.menu(status, False, EN, (), output_visible=True)
+    hidden = tray_model.menu(status, False, EN, ())
+    assert [e.label for e in shown if e.key == "output"] == ["Hide output"]
+    assert [e.label for e in hidden if e.key == "output"] == ["Show output"]
 
 
 @pytest.mark.parametrize(("name", "lang"), [("it_IT", "it"), ("it_IT.UTF-8", "it"),
@@ -423,3 +432,64 @@ def test_options_file_is_read_by_spinema(tmp_path: Path) -> None:
     _controller(tmp_path, []).start()
     args = bd3d_fs.build_parser().parse_args([f"@{tmp_path / 'options.txt'}"])
     assert args.lookup is True
+
+
+def test_show_output_is_enabled() -> None:
+    assert _entries(Status(running=False, drives=()))["output"].enabled
+
+
+def _window(tmp_path: Path, started: list[FakeProcess]) -> tray_model.LogWindow:
+    def popen(args: list[str], **kwargs: Any) -> FakeProcess:  # noqa: ANN401
+        process = FakeProcess(args, **kwargs)
+        started.append(process)
+        return process
+
+    return tray_model.LogWindow(tmp_path / "spinema.log", "Spinema - output",
+                                popen=popen)  # pyright: ignore[reportArgumentType]
+
+
+def test_log_window_opens_the_log(tmp_path: Path) -> None:
+    started: list[FakeProcess] = []
+    _window(tmp_path, started).show()
+    assert started[0].args[-2:] == [str(tmp_path / "spinema.log"), "Spinema - output"]
+    assert started[0].args[-3].endswith("log_window.py")
+
+
+def test_log_window_shown_again_comes_to_the_front(tmp_path: Path) -> None:
+    """A window of another process cannot be raised portably: the open one is
+    closed and a new one opens on top."""
+    started: list[FakeProcess] = []
+    window = _window(tmp_path, started)
+    window.show()
+    window.show()
+    assert started[0].terminated
+    assert len(started) == 2
+
+
+def test_log_window_closed_by_the_user_opens_again(tmp_path: Path) -> None:
+    started: list[FakeProcess] = []
+    window = _window(tmp_path, started)
+    window.show()
+    started[0].returncode = 0                       # the user closed it
+    window.show()
+    assert not started[0].terminated
+    assert len(started) == 2
+
+
+def test_log_window_visible(tmp_path: Path) -> None:
+    started: list[FakeProcess] = []
+    window = _window(tmp_path, started)
+    assert not window.visible
+    window.show()
+    assert window.visible
+    started[0].returncode = 0                       # the user closed it
+    assert not window.visible
+
+
+def test_log_window_closed_with_the_tray(tmp_path: Path) -> None:
+    started: list[FakeProcess] = []
+    window = _window(tmp_path, started)
+    window.close()                                  # none open: nothing to do
+    window.show()
+    window.close()
+    assert started[0].terminated
