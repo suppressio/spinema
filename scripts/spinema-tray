@@ -1,0 +1,19 @@
+#!/bin/sh
+# The tray icon (#251): starts and stops Spinema, shows the disc in the drive,
+# ejects it and opens the log window. Installed next to the spinema command by
+# the .deb and scripts/install.sh.
+#
+# Its Python modules (pystray, Pillow, tkinter) are optional: the .deb has them
+# as Recommends and install.sh installs them with --tray. Without one, say
+# which and how to get it, instead of a traceback from the application menu.
+# The icon is in /opt/spinema/icons, next to the loaders (src/tray_icon.py).
+missing=
+for module in pystray PIL tkinter; do
+    python3 -c "import $module" 2>/dev/null || missing="$missing $module"
+done
+if [ -n "$missing" ]; then
+    echo "spinema-tray needs these Python modules:$missing" >&2
+    echo "Debian/Ubuntu: sudo apt install python3-pystray python3-pil python3-tk" >&2
+    exit 1
+fi
+PATH="/opt/spinema/bin:$PATH" exec python3 /opt/spinema/app/tray.py "$@"

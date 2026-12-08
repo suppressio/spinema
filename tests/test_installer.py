@@ -33,6 +33,59 @@ def test_native_installer_dependency_modes() -> None:
     assert "python3-trio" not in optional
 
 
+TRAY_FILES = ("icons/spinema.png", "spinema-tray", "spinema-tray.desktop")
+
+
+def test_tray_is_opt_in_on_the_native_install() -> None:
+    """#265: --tray adds pystray, Pillow and tkinter; without it no desktop
+    library is installed, while the tray's files (command, icon, launcher) are."""
+    assert "--tray) TRAY=1; shift ;;" in INSTALL
+    base = INSTALL.split("packages=(", 1)[1].split(")", 1)[0]
+    assert "pystray" not in base and "python3-tk" not in base
+    assert "packages+=(${TRAY:+python3-pystray python3-pil python3-tk})" in INSTALL
+    for name in TRAY_FILES:
+        assert name in INSTALL, name
+    for name in TRAY_FILES:
+        assert name in (ROOT / "scripts/update.sh").read_text(encoding="utf-8"), name
+
+
+def test_uninstaller_removes_the_tray_launcher() -> None:
+    # the .desktop in the menu would start a command that is gone
+    for name in ("spinema-tray", "spinema-tray.desktop"):
+        assert name in UNINSTALL, name
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sh")
+def test_tray_command_names_the_missing_modules(tmp_path: Path) -> None:
+    """Without the Recommends the launcher says what to install, in one line
+    instead of a traceback; with them it runs tray.py next to bd3d_fs.py."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    missing = bin_dir / "python3"
+    missing.write_text(
+        "#!/bin/sh\n"
+        'for module in pystray PIL tkinter; do [ "$2" = "import $module" ] && '
+        '[ "$module" != PIL ] && { echo "No module named $module" >&2; exit 1; }; done\n'
+        'echo "python3 $*"\n', encoding="utf-8")
+    missing.chmod(0o755)
+    shell = shutil.which("sh") or "sh"
+    command = ROOT / "scripts/spinema-tray"
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    result = subprocess.run([shell, str(command)], env=env, capture_output=True, text=True,
+                            check=False)
+    assert result.returncode == 1
+    assert "python3-pystray python3-pil python3-tk" in result.stderr
+    assert "pystray" in result.stderr and "tkinter" in result.stderr and "PIL" not in result.stderr
+
+    # every module there: the tray runs with bin/ first, as the spinema command does
+    (bin_dir / "python3").write_text('#!/bin/sh\n[ "$1" = -c ] && exit 0\necho "python3 $*"\n',
+                                    encoding="utf-8")
+    (bin_dir / "python3").chmod(0o755)
+    result = subprocess.run([shell, str(command), "--example"], env=env, capture_output=True,
+                            text=True, check=True)
+    assert result.stdout.strip() == "python3 /opt/spinema/app/tray.py --example"
+
+
 def test_uninstaller_does_not_claim_removed_python_packages() -> None:
     assert "python3-pyfuse3" not in UNINSTALL
     assert "python3-trio" not in UNINSTALL
