@@ -58,16 +58,25 @@ def test_uninstaller_removes_the_tray_launcher() -> None:
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX sh")
 def test_tray_command_names_the_missing_modules(tmp_path: Path) -> None:
     """Without the Recommends the launcher says what to install, in one line
-    instead of a traceback; with them it runs tray.py next to bd3d_fs.py."""
+    instead of a traceback; with them it runs tray.py next to bd3d_fs.py.
+    The modules are looked up, never imported: pystray opens the X display as
+    soon as it is imported."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    missing = bin_dir / "python3"
-    missing.write_text(
+    # the stand-in says "missing" for pystray and tkinter, "there" for PIL
+    stub = bin_dir / "python3"
+    stub.write_text(
         "#!/bin/sh\n"
-        'for module in pystray PIL tkinter; do [ "$2" = "import $module" ] && '
-        '[ "$module" != PIL ] && { echo "No module named $module" >&2; exit 1; }; done\n'
-        'echo "python3 $*"\n', encoding="utf-8")
-    missing.chmod(0o755)
+        'case "$*" in\n'
+        "    *\"find_spec('PIL')\"*) exit 0 ;;\n"
+        "    *\"find_spec('pystray')\"*|*\"find_spec('tkinter')\"*) exit 1 ;;\n"
+        "esac\n"
+        "exit 1\n", encoding="utf-8")
+    stub.chmod(0o755)
+    notified = tmp_path / "notify.log"
+    (bin_dir / "notify-send").write_text(
+        f'#!/bin/sh\necho "$*" >> "{notified}"\n', encoding="utf-8")
+    (bin_dir / "notify-send").chmod(0o755)
     shell = shutil.which("sh") or "sh"
     command = ROOT / "scripts/spinema-tray"
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
@@ -76,14 +85,18 @@ def test_tray_command_names_the_missing_modules(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert "python3-pystray python3-pil python3-tk" in result.stderr
     assert "pystray" in result.stderr and "tkinter" in result.stderr and "PIL" not in result.stderr
+    # no terminal to read it from: a desktop notification (stderr is a pipe here)
+    assert "python3-pystray python3-pil python3-tk" in notified.read_text(encoding="utf-8")
 
     # every module there: the tray runs with bin/ first, as the spinema command does
-    (bin_dir / "python3").write_text('#!/bin/sh\n[ "$1" = -c ] && exit 0\necho "python3 $*"\n',
-                                    encoding="utf-8")
-    (bin_dir / "python3").chmod(0o755)
+    stub.write_text('#!/bin/sh\ncase "$1" in -c) exit 0 ;; esac\necho "python3 $*"\n',
+                    encoding="utf-8")
+    stub.chmod(0o755)
+    notifications = notified.read_text(encoding="utf-8")
     result = subprocess.run([shell, str(command), "--example"], env=env, capture_output=True,
                             text=True, check=True)
     assert result.stdout.strip() == "python3 /opt/spinema/app/tray.py --example"
+    assert notified.read_text(encoding="utf-8") == notifications     # nothing new
 
 
 def test_uninstaller_does_not_claim_removed_python_packages() -> None:
