@@ -5,7 +5,9 @@ the rotation RotatingFileHandler does (spinema.log -> spinema.log.1) and a
 truncation.
 
 The file is opened and closed at every read: on Windows a file held open cannot
-be renamed, and the program's rotation would fail while the window is open.
+be renamed, and the program's rotation would fail while the window is open. A
+rotation that lands during a read still fails; logging retries it at the next
+line, so the file only grows a little past its limit.
 """
 from pathlib import Path
 

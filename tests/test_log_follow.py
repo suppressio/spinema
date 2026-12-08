@@ -3,14 +3,17 @@ and truncation, without a display."""
 import os
 from pathlib import Path
 
+import pytest
+
+import log_follow
 from log_follow import LogFollower
 
 
 def _rotate(log: Path) -> None:
     """What RotatingFileHandler does: spinema.log -> spinema.log.1, a new file."""
-    first = log.with_name(log.name + ".1")
+    first, second = log.with_name(log.name + ".1"), log.with_name(log.name + ".2")
     if first.exists():
-        first.unlink()
+        os.replace(first, second)              # kept, as backupCount does: no inode reused
     os.replace(log, first)
     log.write_text("", encoding="utf-8")
 
@@ -94,3 +97,26 @@ def test_does_not_hold_the_file_open(tmp_path: Path) -> None:
     follower.read()
     _rotate(log)                                # fails on Windows if held open
     assert follower.read() == ""
+
+
+def test_tail_of_a_long_file_starts_on_a_whole_line(tmp_path: Path,
+                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the end of a big file is read: the line it starts in the middle of
+    is dropped, not shown cut."""
+    monkeypatch.setattr(log_follow, "TAIL_BYTES", 25)
+    log = tmp_path / "spinema.log"
+    log.write_text("".join(f"line number {i}\n" for i in range(10)), encoding="utf-8")
+    assert LogFollower(log).read() == "line number 9\n"
+
+
+def test_rotated_twice_reads_the_new_file(tmp_path: Path) -> None:
+    """spinema.log.1 is no longer the file it was reading (two rotations between
+    two reads): what is left of it is lost, the new file is read from its start."""
+    log = tmp_path / "spinema.log"
+    log.write_text("a\n", encoding="utf-8")
+    follower = LogFollower(log)
+    follower.read()
+    _rotate(log)
+    _rotate(log)
+    log.write_text("z\n", encoding="utf-8")
+    assert follower.read() == "z\n"

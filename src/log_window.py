@@ -54,7 +54,7 @@ def main(argv: list[str]) -> None:
                 text.yview_moveto(1.0)
         root.after(POLL_MS, poll)
 
-    root.after(0, poll)          # once the window is drawn: see() needs its size
+    root.after(0, poll)          # once the window is drawn: scrolling needs its size
     root.mainloop()
 
 
