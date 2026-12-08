@@ -1,6 +1,7 @@
 """bd3d_fs.py: the program around library.py — argument parsing, the program's
 own log file, its version string, and the drive watcher that adds/removes a
 disc's files on insertion/eject."""
+import io
 import json
 import logging
 import os
@@ -876,3 +877,31 @@ def test_main_forwards_heavy_to_the_library(monkeypatch: pytest.MonkeyPatch, tmp
     bd3d_fs.main()
     lib = run.call_args.args[1]
     assert (lib.heavy, lib.light) == (heavy, light)
+
+
+def test_options_from_a_file(tmp_path: Path) -> None:
+    """The tray starts `spinema @<options file>` (#251): one option per line,
+    blank lines and # comments skipped, also usable by hand."""
+    options = tmp_path / "options.txt"
+    options.write_text("# Spinema options\n--lookup\n\n--audio-lang=ita,eng\n", encoding="utf-8")
+    args = bd3d_fs.build_parser().parse_args([f"@{options}", "x.mkv"])
+    assert args.lookup is True
+    assert args.audio_lang == "ita,eng"
+    assert args.sources == ["x.mkv"]
+
+
+def test_stop_on_end_of_input_sets_stop() -> None:
+    """The tray stops its Spinema by closing the pipe on its standard input: the
+    same clean stop as Ctrl+C, on Linux and Windows alike (#251)."""
+    stop = threading.Event()
+    bd3d_fs.stop_on_end_of_input(io.StringIO("ignored line\n"), stop)
+    assert stop.is_set()
+
+
+def test_stop_on_end_of_input_only_when_asked() -> None:
+    """In a terminal nobody closes stdin: the watcher starts only for the tray."""
+    stop = threading.Event()
+    assert bd3d_fs.watch_end_of_input(stop, {}) is False
+    assert bd3d_fs.watch_end_of_input(stop, {bd3d_fs.STOP_ON_EOF: "1"},
+                                      io.StringIO("")) is True
+    assert stop.wait(5)

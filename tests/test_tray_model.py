@@ -1,0 +1,311 @@
+"""spinema-tray's logic (#251), without pystray or a display: the status file read,
+the menu shown for it, the URL, and starting/stopping Spinema with a fake process."""
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import tray_model
+from status import HEARTBEAT
+from tray_model import Controller, Entry, Status, read_status
+
+NOW = 1_800_000_000.0
+EN = tray_model.texts("en")
+
+
+def _write(path: Path, *, running: bool = True, age: float = 1.0,
+           drives: dict[str, dict[str, Any]] | None = None) -> Path:
+    path.write_text(json.dumps({"schema": 1, "pid": 42, "running": running,
+                                "updated": NOW - age, "drives": drives or {}}),
+                    encoding="utf-8")
+    return path
+
+
+def _drive(state: str, title: str | None = None, content_hash: str | None = None,
+           lookup: str = "not_run", message: str | None = None) -> dict[str, Any]:
+    return {"state": state, "title": title, "content_hash": content_hash, "lookup": lookup,
+            "message": message, "retrying": False}
+
+
+def _entries(status: Status, owned: bool = False,
+             drives: tuple[str, ...] = ("/dev/sr0",)) -> dict[str, Entry]:
+    return {e.key: e for e in tray_model.menu(status, owned, EN, drives)}
+
+
+# --- the status file --------------------------------------------------------
+
+def test_read_status_running(tmp_path: Path) -> None:
+    path = _write(tmp_path / "status.json",
+                  drives={"/dev/sr0": _drive("ready", "Tron", "ABC", "found")})
+    status = read_status(path, NOW)
+    assert status.running
+    assert status.drives[0].device == "/dev/sr0"
+    assert status.drives[0].title == "Tron"
+
+
+@pytest.mark.parametrize("content", [None, "", "{not json", "[]", '{"schema": 99}'])
+def test_read_status_missing_or_unreadable_is_not_running(tmp_path: Path,
+                                                          content: str | None) -> None:
+    path = tmp_path / "status.json"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    assert read_status(path, NOW) == Status(running=False, drives=())
+
+
+def test_read_status_stale_is_not_running(tmp_path: Path) -> None:
+    """A program killed without writing "running": false: its file stops changing."""
+    path = _write(tmp_path / "status.json", age=4 * HEARTBEAT,
+                  drives={"/dev/sr0": _drive("ready", "Tron")})
+    assert read_status(path, NOW) == Status(running=False, drives=())
+
+
+def test_read_status_stopped_is_not_running(tmp_path: Path) -> None:
+    assert not read_status(_write(tmp_path / "s.json", running=False), NOW).running
+
+
+# --- the menu ---------------------------------------------------------------
+
+def test_menu_not_running() -> None:
+    entries = _entries(Status(running=False, drives=()))
+    assert entries["title"].label == "Spinema is not running"
+    assert entries["start_stop"] == Entry("start_stop", "Start Spinema", enabled=True)
+    assert entries["eject"].enabled                       # the drive is there all the same
+    assert not entries["thediscdb"].enabled
+    assert not entries["restart"].enabled
+
+
+def test_menu_no_drive_no_eject() -> None:
+    assert not _entries(Status(running=False, drives=()), drives=())["eject"].enabled
+
+
+@pytest.mark.parametrize(("drives", "running", "expected"), [
+    ({"/dev/sr0": _drive("empty"), "/dev/sr1": _drive("ready", "Tron")}, True, "/dev/sr1"),
+    ({"/dev/sr0": _drive("empty")}, True, "/dev/sr0"),        # opens it to insert a disc
+    ({}, False, "/dev/sr0"),                                 # Spinema stopped
+])
+def test_eject_target(tmp_path: Path, drives: dict[str, dict[str, Any]], running: bool,
+                      expected: str) -> None:
+    status = read_status(_write(tmp_path / "s.json", running=running, drives=drives), NOW)
+    assert tray_model.eject_target(status, ("/dev/sr0", "/dev/sr1")) == expected
+
+
+def test_menu_running_no_disc(tmp_path: Path) -> None:
+    status = read_status(_write(tmp_path / "s.json", drives={"/dev/sr0": _drive("empty")}), NOW)
+    entries = _entries(status, owned=True)
+    assert entries["title"] == Entry("title", "No disc", enabled=False)
+    assert entries["start_stop"] == Entry("start_stop", "Stop Spinema", enabled=True)
+    assert entries["restart"].enabled
+    assert entries["eject"].enabled                       # to insert a disc
+    assert not entries["thediscdb"].enabled
+    assert entries["thediscdb"].label == "Contribute this disc to TheDiscDB"
+
+
+def test_menu_disc_found_on_thediscdb(tmp_path: Path) -> None:
+    status = read_status(_write(tmp_path / "s.json", drives={
+        "/dev/sr0": _drive("ready", "Blade Runner 2049", "ABC", "found")}), NOW)
+    entries = _entries(status, owned=True)
+    assert entries["title"].label == "Blade Runner 2049"
+    assert not entries["title"].enabled                   # shown, not clickable
+    assert entries["eject"].enabled
+    assert entries["thediscdb"] == Entry("thediscdb", "Open on TheDiscDB", enabled=True)
+
+
+@pytest.mark.parametrize("lookup", ["not_found", "not_run", "failed"])
+def test_menu_disc_not_found_offers_to_contribute(tmp_path: Path, lookup: str) -> None:
+    status = read_status(_write(tmp_path / "s.json", drives={
+        "/dev/sr0": _drive("ready", "Tron", "ABC", lookup)}), NOW)
+    assert _entries(status)["thediscdb"] == Entry(
+        "thediscdb", "Contribute this disc to TheDiscDB", enabled=True)
+
+
+def test_menu_disc_without_hash_has_no_thediscdb_link(tmp_path: Path) -> None:
+    status = read_status(_write(tmp_path / "s.json",
+                                drives={"/dev/sr0": _drive("ready", "Tron")}), NOW)
+    assert not _entries(status)["thediscdb"].enabled
+
+
+def test_menu_scanning_and_error(tmp_path: Path) -> None:
+    scanning = read_status(_write(tmp_path / "a.json",
+                                  drives={"/dev/sr0": _drive("scanning")}), NOW)
+    assert _entries(scanning)["title"].label == "Reading the disc..."
+    assert _entries(scanning)["eject"].enabled
+    error = read_status(_write(tmp_path / "b.json", drives={
+        "/dev/sr0": _drive("error", message="cannot decrypt")}), NOW)
+    assert _entries(error)["title"].label == "Error: cannot decrypt"
+
+
+def test_menu_started_elsewhere_cannot_be_started_or_stopped(tmp_path: Path) -> None:
+    """A Spinema started by hand: the tray shows it, and starts no second one."""
+    status = read_status(_write(tmp_path / "s.json", drives={"/dev/sr0": _drive("empty")}), NOW)
+    entries = _entries(status, owned=False)
+    assert entries["start_stop"] == Entry("start_stop", "Running (started elsewhere)",
+                                          enabled=False)
+    assert not entries["restart"].enabled
+
+
+def test_menu_second_drive_with_the_disc(tmp_path: Path) -> None:
+    status = read_status(_write(tmp_path / "s.json", drives={
+        "/dev/sr0": _drive("empty"), "/dev/sr1": _drive("ready", "Tron", "ABC")}), NOW)
+    assert _entries(status)["title"].label == "Tron"
+    current = tray_model.current_drive(status)
+    assert current is not None
+    assert current.device == "/dev/sr1"
+
+
+def test_menu_order_and_italian() -> None:
+    it = tray_model.menu(Status(running=False, drives=()), False, tray_model.texts("it"), ())
+    assert [e.key for e in it] == ["title", "start_stop", "eject", "thediscdb", "options",
+                                  "restart", "output", "quit"]
+    assert it[1].label == "Avvia Spinema"
+
+
+@pytest.mark.parametrize(("name", "lang"), [("it_IT", "it"), ("it_IT.UTF-8", "it"),
+                                            ("Italian_Italy", "it"), ("en_US", "en"),
+                                            (None, "en"), ("C", "en")])
+def test_language(name: str | None, lang: str) -> None:
+    assert tray_model.language(name) == lang
+
+
+def test_tooltip(tmp_path: Path) -> None:
+    assert tray_model.tooltip(Status(running=False, drives=()), EN) \
+        == "Spinema - Spinema is not running"
+    status = read_status(_write(tmp_path / "s.json",
+                                drives={"/dev/sr0": _drive("ready", "Tron")}), NOW)
+    assert tray_model.tooltip(status, EN) == "Spinema - Tron"
+
+
+@pytest.mark.parametrize(("drives", "running", "state"), [
+    ({}, False, "stopped"),
+    ({"/dev/sr0": _drive("empty")}, True, "idle"),
+    ({"/dev/sr0": _drive("scanning")}, True, "busy"),
+    ({"/dev/sr0": _drive("ready", "Tron")}, True, "ready"),
+    ({"/dev/sr0": _drive("error")}, True, "error"),
+])
+def test_icon_state(tmp_path: Path, drives: dict[str, dict[str, Any]], running: bool,
+                    state: str) -> None:
+    status = read_status(_write(tmp_path / "s.json", running=running, drives=drives), NOW)
+    assert tray_model.icon_state(status) == state
+
+
+def test_thediscdb_url() -> None:
+    assert tray_model.thediscdb_url("4F0C A") == \
+        "https://thediscdb.com/search/disc?dischash=4F0C%20A"
+
+
+# --- starting and stopping Spinema ------------------------------------------
+
+class FakeProcess:
+    def __init__(self, args: list[str], **kwargs: Any) -> None:  # noqa: ANN401
+        self.args = args
+        self.kwargs = kwargs
+        self.stdin: FakeStdin | None = FakeStdin()
+        self.returncode: int | None = None
+        self.terminated = False
+        self.exits_on_eof = True
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def wait(self, timeout: float | None = None) -> int:
+        stdin = self.stdin
+        if self.exits_on_eof and isinstance(stdin, FakeStdin) and stdin.closed:
+            self.returncode = 0
+            return 0
+        raise subprocess.TimeoutExpired(self.args, timeout or 0)
+
+    def terminate(self) -> None:
+        self.terminated = True
+        self.returncode = -15
+
+
+class FakeStdin:
+    closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _controller(tmp_path: Path, started: list[FakeProcess],
+                status: Status | None = None) -> Controller:
+    def popen(args: list[str], **kwargs: Any) -> FakeProcess:  # noqa: ANN401
+        process = FakeProcess(args, **kwargs)
+        started.append(process)
+        return process
+
+    return Controller(options=tmp_path / "options.txt", program=["python3", "bd3d_fs.py"],
+                      popen=popen,  # pyright: ignore[reportArgumentType]
+                      status=lambda: status or Status(running=False, drives=()))
+
+
+def test_start_creates_the_options_file_with_lookup(tmp_path: Path) -> None:
+    started: list[FakeProcess] = []
+    controller = _controller(tmp_path, started)
+    controller.start()
+    options = (tmp_path / "options.txt").read_text(encoding="utf-8")
+    assert "--lookup" in options.splitlines()
+    assert started[0].args == ["python3", "bd3d_fs.py", f"@{tmp_path / 'options.txt'}"]
+    assert started[0].kwargs["stdin"] == subprocess.PIPE
+    assert started[0].kwargs["env"][tray_model.STOP_ON_EOF] == "1"
+    assert controller.owned
+
+
+def test_start_keeps_the_users_options(tmp_path: Path) -> None:
+    (tmp_path / "options.txt").write_text("--audio-lang=ita\n", encoding="utf-8")
+    _controller(tmp_path, []).start()
+    assert (tmp_path / "options.txt").read_text(encoding="utf-8") == "--audio-lang=ita\n"
+
+
+def test_start_twice_starts_one(tmp_path: Path) -> None:
+    started: list[FakeProcess] = []
+    controller = _controller(tmp_path, started)
+    controller.start()
+    controller.start()
+    assert len(started) == 1
+
+
+def test_no_start_when_running_elsewhere(tmp_path: Path) -> None:
+    started: list[FakeProcess] = []
+    _controller(tmp_path, started, Status(running=True, drives=())).start()
+    assert started == []
+
+
+def test_stop_closes_stdin(tmp_path: Path) -> None:
+    started: list[FakeProcess] = []
+    controller = _controller(tmp_path, started)
+    controller.start()
+    controller.stop()
+    assert isinstance(started[0].stdin, FakeStdin)
+    assert started[0].stdin.closed
+    assert not started[0].terminated
+    assert not controller.owned
+
+
+def test_stop_terminates_a_program_that_does_not_stop(tmp_path: Path) -> None:
+    started: list[FakeProcess] = []
+    controller = _controller(tmp_path, started)
+    controller.start()
+    started[0].exits_on_eof = False
+    controller.stop(timeout=0)
+    assert started[0].terminated
+
+
+def test_restart(tmp_path: Path) -> None:
+    started: list[FakeProcess] = []
+    controller = _controller(tmp_path, started)
+    controller.start()
+    controller.restart()
+    assert len(started) == 2
+    assert isinstance(started[0].stdin, FakeStdin)
+    assert started[0].stdin.closed
+    assert controller.owned
+
+
+def test_options_file_is_read_by_spinema(tmp_path: Path) -> None:
+    """The file the tray writes is one Spinema reads (`spinema @file`)."""
+    import bd3d_fs  # noqa: PLC0415
+
+    _controller(tmp_path, []).start()
+    args = bd3d_fs.build_parser().parse_args([f"@{tmp_path / 'options.txt'}"])
+    assert args.lookup is True

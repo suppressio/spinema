@@ -5,6 +5,7 @@ by flipping the WINDOWS flag and replacing kernel32 with a fake, the same
 trick used below for fcntl on Linux."""
 import ctypes
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -712,3 +713,135 @@ def test_volume_label_elsewhere_is_left_to_the_disc_libraries(
     monkeypatch.setattr(osplatform, "WINDOWS", False)
     monkeypatch.setattr(osplatform, "kernel32", None)
     assert osplatform.volume_label("/dev/sr0") == ""
+
+
+def _never_mounted(_device: str) -> bool:
+    return False
+
+
+def _always_mounted(_device: str) -> bool:
+    return True
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fcntl is POSIX only")
+def test_eject_linux_sends_cdromeject(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    calls: list[int] = []
+
+    def ioctl(fd: int, request: int, arg: int = 0) -> int:
+        calls.append(request)
+        return 0
+
+    device = tmp_path / "sr0"
+    device.touch()
+    monkeypatch.setattr(osplatform, "LINUX", True)
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
+    monkeypatch.setattr(osplatform, "fcntl", SimpleNamespace(ioctl=ioctl))
+    monkeypatch.setattr(osplatform, "_mounted", _never_mounted)
+    assert osplatform.eject(str(device)) is True
+    # the door unlocked first, as util-linux's eject does: a lock left by the mount
+    # (or by libbluray) makes CDROMEJECT succeed without opening the tray (seen on KDE)
+    assert calls == [0x5329, 0x5309]                       # CDROM_LOCKDOOR 0, CDROMEJECT
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fcntl is POSIX only")
+def test_eject_linux_unmounts_the_desktops_automount_first(monkeypatch: pytest.MonkeyPatch,
+                                                           tmp_path: Path) -> None:
+    """A desktop mounts a data disc by itself (udisks): while it is mounted the
+    kernel keeps the tray locked and CDROMEJECT does nothing (seen on KDE)."""
+    order: list[str] = []
+    device = tmp_path / "sr0"
+    device.touch()
+    monkeypatch.setattr(osplatform, "LINUX", True)
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
+    monkeypatch.setattr(osplatform, "_mounted", _always_mounted)
+    monkeypatch.setattr(osplatform, "fcntl",
+                        SimpleNamespace(ioctl=lambda *_a: order.append("ioctl") or 0))  # pyright: ignore[reportUnknownLambdaType]
+
+    def run(args: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        order.append(" ".join(args))
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(osplatform.subprocess, "run", run)
+    assert osplatform.eject(str(device)) is True
+    assert order == [f"udisksctl unmount --no-user-interaction -b {device}", "ioctl", "ioctl"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fcntl is POSIX only")
+def test_eject_linux_still_mounted_is_false(monkeypatch: pytest.MonkeyPatch,
+                                            tmp_path: Path) -> None:
+    device = tmp_path / "sr0"
+    device.touch()
+    monkeypatch.setattr(osplatform, "LINUX", True)
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
+    monkeypatch.setattr(osplatform, "_mounted", _always_mounted)
+
+    def run(args: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 1)       # busy, or no udisks
+
+    monkeypatch.setattr(osplatform.subprocess, "run", run)
+    assert osplatform.eject(str(device)) is False
+
+
+def test_mounted_reads_the_mount_table(tmp_path: Path) -> None:
+    mounts = tmp_path / "mounts"
+    mounts.write_text("/dev/sr0 /run/media/u/BLADE_RUNNER udf ro 0 0\n"
+                      "proc /proc proc rw 0 0\n", encoding="utf-8")
+    assert osplatform._mounted("/dev/sr0", mounts) is True
+    assert osplatform._mounted("/dev/sr1", mounts) is False
+    assert osplatform._mounted("/dev/sr0", tmp_path / "missing") is False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fcntl is POSIX only")
+def test_eject_linux_failure_is_false(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def fail(fd: int, request: int, arg: int = 0) -> int:
+        raise OSError("drive busy")
+
+    device = tmp_path / "sr0"
+    device.touch()
+    monkeypatch.setattr(osplatform, "LINUX", True)
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
+    monkeypatch.setattr(osplatform, "fcntl", SimpleNamespace(ioctl=fail))
+    monkeypatch.setattr(osplatform, "_mounted", _never_mounted)
+    assert osplatform.eject(str(device)) is False
+    assert osplatform.eject(str(tmp_path / "missing")) is False
+
+
+def test_eject_windows_sends_eject_media(monkeypatch: pytest.MonkeyPatch) -> None:
+    codes: list[int] = []
+
+    def device_io_control(_handle: int, code: int, *_a: object) -> bool:
+        codes.append(code)
+        return True
+
+    fake = _fake_kernel32(ok=True)
+    fake.DeviceIoControl = device_io_control
+    monkeypatch.setattr(osplatform, "WINDOWS", True)
+    monkeypatch.setattr(osplatform, "kernel32", fake)
+    assert osplatform.eject("D:") is True
+    # lock, dismount, allow removal, eject: Explorer's mount locks the tray too
+    assert codes == [0x90018, 0x90020, 0x2D4804, 0x2D4808]
+    assert fake.calls.opened == ["\\\\.\\D:"]
+    assert fake.calls.closed == [1]
+
+
+def test_eject_windows_cannot_open_is_false(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(osplatform, "WINDOWS", True)
+    monkeypatch.setattr(osplatform, "kernel32", _fake_kernel32(handle=-1))
+    assert osplatform.eject("D:") is False
+
+
+def test_config_dir_under_xdg_config_home(monkeypatch: pytest.MonkeyPatch,
+                                          tmp_path: Path) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", False)
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert osplatform.default_config_dir() == tmp_path / "spinema"
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    assert osplatform.default_config_dir() == Path.home() / ".config" / "spinema"
+
+
+def test_config_dir_on_windows_under_appdata(monkeypatch: pytest.MonkeyPatch,
+                                             tmp_path: Path) -> None:
+    monkeypatch.setattr(osplatform, "WINDOWS", True)
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    assert osplatform.default_config_dir() == tmp_path / "spinema"

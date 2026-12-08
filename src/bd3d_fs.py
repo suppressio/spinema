@@ -32,10 +32,12 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import TextIO, override
 
 import osplatform
 from dlna import Dlna
@@ -44,7 +46,7 @@ from library import HEAVY_DIR, LIGHT_DIR, MULTI_AUDIO_DIR, Library, Shelf
 from osplatform import DriveStatus, default_program_log, default_temp_dir, drive_status, list_drives
 from pipeline import ENCODERS, pick_encoder
 from sources import Source, UnsupportedDiscError, discover, dump_structure, open_disc
-from status import FILE_NAME, HEARTBEAT, DriveReport, StatusFile
+from status import FILE_NAME, HEARTBEAT, STOP_ON_EOF, DriveReport, StatusFile
 from tree import FileEntry, Tree
 
 log = logging.getLogger("bd3d_fs")
@@ -216,6 +218,27 @@ def terminate_on_signal(stop: threading.Event, use_fuse: bool) -> None:
     signal.signal(signal.SIGTERM, handler)
 
 
+def stop_on_end_of_input(stream: TextIO, stop: threading.Event) -> None:
+    """Stop when the standard input ends: the tray closes its pipe to stop this
+    program (or it ended itself), the same clean stop as Ctrl+C. One way on Linux
+    and Windows, where a program without a console cannot send Ctrl+C."""
+    for _line in stream:
+        pass
+    log.info("stopping: asked by the tray")
+    stop.set()
+
+
+def watch_end_of_input(stop: threading.Event, environ: Mapping[str, str] | None = None,
+                       stream: TextIO | None = None) -> bool:
+    """Start stop_on_end_of_input() when the tray asked for it (STOP_ON_EOF): in
+    a terminal nobody closes stdin."""
+    if (os.environ if environ is None else environ).get(STOP_ON_EOF) != "1":
+        return False
+    threading.Thread(target=stop_on_end_of_input, args=(stream or sys.stdin, stop),
+                     daemon=True, name="tray stop").start()
+    return True
+
+
 def run(tree: Tree, library: Library, drives: list[str], audio_langs: list[str] | None,
         use_fuse: bool, lookup_enabled: bool) -> None:
     stop = threading.Event()
@@ -234,6 +257,7 @@ def run(tree: Tree, library: Library, drives: list[str], audio_langs: list[str] 
             stop.set()
 
     terminate_on_signal(stop, use_fuse)
+    watch_end_of_input(stop)
     threads = [threading.Thread(target=worker, args=(idle_watchdog, tree), daemon=True,
                                 name="idle watchdog"),
                threading.Thread(target=worker, args=(status_heartbeat, status), daemon=True,
@@ -302,9 +326,21 @@ def tcp_port(value: str) -> int:
     return port
 
 
+class OptionsFileParser(argparse.ArgumentParser):
+    """@FILE (#251): one option per line, as `--audio-lang=ita,eng`; blank lines
+    and lines starting with # are skipped (argparse would pass them on)."""
+
+    @override
+    def convert_arg_line_to_args(self, arg_line: str) -> list[str]:
+        line = arg_line.strip()
+        return [] if not line or line.startswith("#") else [line]
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="Expose Blu-rays (3D as Full-SBS) as virtual .ts files on a share.")
+    parser = OptionsFileParser(
+        description="Expose Blu-rays (3D as Full-SBS) as virtual .ts files on a share. "
+                    "@FILE reads more options from FILE, one per line (# for comments).",
+        fromfile_prefix_chars="@")
     parser.add_argument("sources", nargs="*",
                         help="Blu-ray drives (/dev/sr0: the movie appears when a disc is "
                              "inserted), ISO files, BDMV folders, 3D MKV rips, or folders "
