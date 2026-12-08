@@ -235,8 +235,9 @@ To check a build, decode the same input on Linux and on Windows and compare the 
 
 | Folder | What | From |
 |---|---|---|
-| `python\` | Python embeddable package; its `._pth` adds `..\src` (Spinema needs only the standard library) | python.org |
-| `src\`, `loaders\` | the program, with a `version` file | this repository |
+| `python\` | Python embeddable package; its `._pth` adds `Lib` and `..\src`. Spinema itself needs only the standard library. The tray (#266) needs tkinter, pystray and Pillow, which an embeddable package has no place for: tkinter (`_tkinter.pyd` and its DLLs flat in `python\`, `Lib\tkinter`) is taken from the installer of the same Python version, found by the name of its MSI, "Tcl/Tk Support"; pystray and six come from PyPI, unpacked by hand into `Lib` (no pip, no site-packages). Every download is pinned with its sha256 | python.org, PyPI |
+| `src\`, `loaders\`, `icons\` | the program, with a `version` file; the tray's icon | this repository |
+| `tcl\` | Tk's scripts, for the tray's log window | python.org's installer |
 | `dll\` | libbluray, libaacs, libbdplus and only the DLLs they import; `libaacs.dll` and `libbdplus.dll` copies, the names libbluray loads (#223) | MSYS2 ucrt64 packages listed in `scripts/windows/msys2-packages.txt` |
 | `dll\` | `libdvdread-8.dll`, built **without** a link to libdvdcss: it loads `libdvdcss-2.dll` at run time when the user has it, as Debian's does. MSYS2's links it, and without libdvdcss no DVD would work | `scripts/build-libdvdread-windows.sh` (VideoLAN source) |
 | `bin\` | `ffmpeg.exe`, `ffprobe.exe` (static GPL build); edge264 | BtbN's month-end build (kept by BtbN, the daily ones go after two weeks); `scripts/build-edge264-windows.sh` or `EDGE264_DIR` |
@@ -245,24 +246,25 @@ To check a build, decode the same input on Linux and on Windows and compare the 
 libdvdcss and the AACS keys are not shipped, the same line as the `.deb`: the user gets them. At the end `scripts/windows/pe_imports.py` reads the import table of every `.exe`, `.dll` and `.pyd` and fails if one imports a DLL that is neither shipped next to it nor part of Windows; `--closure` is how the DLLs of `dll\` are picked.
 
 ```bash
-sudo apt install gcc-mingw-w64-x86-64-win32 gcc-mingw-w64-x86-64-posix make git meson ninja-build curl xz-utils zstd unzip
+sudo apt install gcc-mingw-w64-x86-64-win32 gcc-mingw-w64-x86-64-posix make git meson ninja-build curl xz-utils zstd unzip cabextract msitools
 scripts/build-windows-files.sh              # dist/windows/Spinema/, downloads kept in ~/.cache/spinema-windows
 ```
 
-GitHub runs it in `debian:trixie` (`.github/workflows/windows-files.yml`) on every pull request that touches it, and keeps the tree as the `spinema-windows-files` artifact. Checked for #231 on the Windows 11 VM: with that tree in `C:\Program Files\Spinema` and no other setup, `--dump-structure` on Predator 2 (AACS + BD+) worked and read the volume label.
+GitHub runs it in `debian:trixie` (`.github/workflows/windows-files.yml`) on every pull request that touches it, and keeps the tree as the `spinema-windows-files` artifact. Checked for #231 on the Windows 11 VM: with that tree in `C:\Program Files\Spinema` and no other setup, `--dump-structure` on Predator 2 (AACS + BD+) worked and read the volume label. Checked for #266 (2026-12-08): from the installed tree, tkinter (Tk 9.0.4), pystray and Pillow import, and a Tk window opens.
 
 ## Windows: the installer
 
 `scripts/build-windows-installer.sh` wraps `scripts/build-windows-files.sh`'s tree into an NSIS installer (`scripts/windows/spinema-installer.nsi`), compiled with `makensis` on Linux:
 
 ```bash
-sudo apt install gcc-mingw-w64-x86-64-win32 gcc-mingw-w64-x86-64-posix make git meson ninja-build curl xz-utils zstd unzip nsis
+sudo apt install gcc-mingw-w64-x86-64-win32 gcc-mingw-w64-x86-64-posix make git meson ninja-build curl xz-utils zstd unzip cabextract msitools nsis
 scripts/build-windows-installer.sh          # dist/windows/spinema-installer.exe
 ```
 
 Per machine, as admin (`RequestExecutionLevel admin`). What it installs in `C:\Program Files\Spinema`, beyond the tree above:
 
 - `spinema.cmd` (`scripts/windows/spinema.cmd`): puts `bin\` first on `PATH` and runs `python\python.exe src\bd3d_fs.py`. A Start menu shortcut runs it with no arguments: every drive found, shared over SMB, the same default as `scripts/install.sh` on Linux. No autostart (same choice as Linux).
+- *Spinema tray* (#266): a shortcut to `python\pythonw.exe src\tray.py` (no console window), with `icons\spinema.ico`. `tray.py` puts `bin\` first on `PATH` itself, since it starts Spinema without going through `spinema.cmd`. "Start at logon" is a box on the installer's tray page, cleared: when ticked, a shortcut goes into the Startup folder of every user (the install is per machine), which the uninstaller removes. The user guide is [WINDOWS.md](WINDOWS.md).
 - the WinFsp MSI (pinned with its sha256, like everything in `scripts/build-windows-files.sh`), installed silently (`msiexec /quiet`) only when `HKLM\SOFTWARE\WinFsp\InstallDir` is missing — the same registry key `mfusepy.py` itself reads to find WinFsp.
 - `tools\spinema-share.ps1` (#234, #236) and `share\` (Modify for `BUILTIN\Users`, `icacls ... *S-1-5-32-545:(OI)(CI)M`: Spinema mounts `Disks` there itself). A page of the installer reads the PC's sharing first (`spinema-share.ps1 probe`, the tool unpacked to the plugins folder, since nothing is installed yet), then offers to keep it as it is (default, and what a silent install does), or to switch the whole PC to guest or to password protected sharing; what each choice changes is explained to users in [WINDOWS.md](WINDOWS.md). The choice reaches the tool through the 64-bit PowerShell (`$WINDIR\sysnative\WindowsPowerShell\v1.0\powershell.exe`, never the 32-bit one NSIS itself runs under: no `LocalAccounts` module there, and its `HKLM\SOFTWARE` is `WOW6432Node`). A password is written to a temp file and piped in (`< file`, not on the command line, where Task Manager's command-line column would show it), the file deleted right after. Its Start menu shortcut, *Spinema - share*, is flagged *Run as administrator* (the tool refuses a non-elevated run): NSIS has no switch for that flag, so the installer sets it in the `.lnk` file itself, the same for *Spinema - get libdvdcss*.
 - two inbound firewall rules (`netsh advfirewall firewall add rule ... profile=private`) for `python\python.exe`, the DLNA server's port (default 8201/TCP) and SSDP (1900/UDP): added before Spinema ever listens, so that no prompt (and no silently-created Block rule on a cancelled one) can appear. A port-only rule is not enough: Windows still prompts for the program, and the Block rules a cancelled prompt leaves win over any Allow rule (*Windows port* in `docs/RESEARCH.md`). The installer deletes them by name before adding them, since `netsh` does not deduplicate and the installer may run again over an install.
@@ -270,7 +272,7 @@ Per machine, as admin (`RequestExecutionLevel admin`). What it installs in `C:\P
 
 The uninstaller calls `spinema-share.ps1 remove` (the share and the user `spinema`; the PC's sharing settings stay), then `changes`: if Spinema had changed those settings it asks, default no and never in a silent uninstall, whether to run `restore`, which puts back the values the tool recorded before its first change under `HKLM\SOFTWARE\Spinema`. Then it deletes that key (in the 64-bit view) and the firewall rules; then the files, the shortcut and the registry's uninstall entry. WinFsp itself is left installed (other software may use it).
 
-GitHub runs the build in `debian:trixie` (`.github/workflows/windows-installer.yml`) on every pull request that touches it, and keeps `spinema-installer.exe` as the `spinema-windows-installer` artifact; on a published release it also attaches it to the release (#260). Checked on the Windows 11 VM for #232 (2026-12-05/06), with the drive passed through: GUI and silent install, every choice of the share page, Predator 2 (AACS + BD+) and a CSS DVD read by the normal user (libdvdcss from the finish page), the share and DLNA reached from another machine without a firewall prompt, a silent uninstall, and `restore` run by hand. Not checked yet: the uninstaller's restore question in the GUI, and installing a new version over an old one.
+GitHub runs the build in `debian:trixie` (`.github/workflows/windows-installer.yml`) on every pull request that touches it, and keeps `spinema-installer.exe` as the `spinema-windows-installer` artifact; on a published release it also attaches it to the release (#260). Checked on the Windows 11 VM for #232 (2026-12-05/06), with the drive passed through: GUI and silent install, every choice of the share page, Predator 2 (AACS + BD+) and a CSS DVD read by the normal user (libdvdcss from the finish page), the share and DLNA reached from another machine without a firewall prompt, a silent uninstall, and `restore` run by hand. Checked for #266 (2026-12-08): a silent install over the old one (the tray's files and shortcut land, and no Startup shortcut). Not checked yet: the uninstaller's restore question in the GUI.
 
 ---
 

@@ -37,7 +37,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-win32 gcc-mingw-w64-x86-64-posix \
-            make git meson ninja-build curl xz-utils zstd unzip python3 ca-certificates
+            make git meson ninja-build curl xz-utils zstd unzip python3 ca-certificates cabextract msitools
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0   # git describe for the version file
