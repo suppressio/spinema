@@ -20,6 +20,7 @@ from status import FILE_NAME
 from tray_model import (
     Controller,
     IconState,
+    LogWindow,
     Status,
     current_drive,
     eject_target,
@@ -71,8 +72,11 @@ class Tray:
             program=spinema_command(),
             errors=osplatform.default_program_log().parent / "spinema-console.log",
             popen=subprocess.Popen, status=self.read)
+        self.window = LogWindow(osplatform.default_program_log(),
+                                f"Spinema - {self.t['output']}", popen=subprocess.Popen)
         self.status = self.read()
         self.owned = False
+        self.shown = False
         self.drives = tuple(osplatform.list_drives())
         self.done = threading.Event()
         self.pystray: Any = importlib.import_module("pystray")
@@ -87,17 +91,20 @@ class Tray:
         """Rebuilt by pystray on every update_menu()."""
         actions = {"start_stop": self.start_stop, "eject": self.eject,
                    "thediscdb": self.thediscdb, "options": self.options,
-                   "restart": self.restart, "quit": self.quit}
-        return [self.pystray.MenuItem(entry.label, actions.get(entry.key, lambda: None),
+                   "restart": self.restart, "output": self.output, "quit": self.quit}
+        return [self.pystray.Menu.SEPARATOR if entry.key == "-" else
+                self.pystray.MenuItem(entry.label, actions.get(entry.key, lambda: None),
                                       enabled=entry.enabled)
-                for entry in menu(self.status, self.controller.owned, self.t, self.drives)]
+                for entry in menu(self.status, self.controller.owned, self.t, self.drives,
+                                  output_visible=self.window.visible)]
 
     def refresh(self) -> None:
         """Only on a change: rebuilding an open menu makes the desktop redraw it (a
         white flash on KDE) and lose the highlighted entry."""
-        status, owned = self.read(), self.controller.owned
-        if (status, owned) == (self.status, self.owned):
+        status, owned, shown = self.read(), self.controller.owned, self.window.visible
+        if (status, owned, shown) == (self.status, self.owned, self.shown):
             return
+        self.shown = shown
         if status != self.status:
             self.icon.icon = icon_image(icon_state(status))
             self.icon.title = tooltip(status, self.t)
@@ -131,6 +138,13 @@ class Tray:
             # Linux refuses while the disc is open (EBUSY): Spinema still reading it
             log.warning("%s: the drive refused to eject (busy reading the disc?)", device)
 
+    def output(self) -> None:
+        if self.window.visible:
+            self.window.close()
+        else:
+            self.window.show()
+        self.refresh()
+
     def thediscdb(self) -> None:
         drive = current_drive(self.status)
         if drive is not None and drive.content_hash:
@@ -143,6 +157,7 @@ class Tray:
     def quit(self) -> None:
         def run() -> None:
             self.done.set()
+            self.window.close()
             self.controller.stop()
             self.icon.stop()
         threading.Thread(target=run, daemon=True).start()
@@ -151,6 +166,7 @@ class Tray:
         def setup(icon: Any) -> None:  # noqa: ANN401
             icon.visible = True
             self.controller.start()     # not when a Spinema is already running
+            self.window.show()          # its output while it starts; closable
             threading.Thread(target=self.watch, daemon=True).start()
         self.icon.run(setup=setup)
 
