@@ -38,6 +38,8 @@ log = logging.getLogger("spinema-tray")
 
 POLL = 2.0          # seconds between two reads of the status file
 OPTIONS_FILE = "options.txt"
+
+
 def open_file(path: Path) -> None:
     """In the user's default editor."""
     if osplatform.WINDOWS:

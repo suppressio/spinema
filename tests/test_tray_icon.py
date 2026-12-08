@@ -36,6 +36,8 @@ def test_stopped_is_grey() -> None:
     opaque = [tuple(raw[i:i + 4]) for i in range(0, len(raw), 4) if raw[i + 3] == 255]
     assert opaque
     assert all(r == g == b for r, g, b, _a in opaque)
+    # the transparent parts stay transparent
+    assert image.getchannel("A").tobytes() == _base().getchannel("A").tobytes()
 
 
 @pytest.mark.parametrize(("state", "color"), [("busy", tray_icon.YELLOW),
