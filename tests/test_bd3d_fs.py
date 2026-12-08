@@ -1,8 +1,10 @@
 """bd3d_fs.py: the program around library.py — argument parsing, the program's
 own log file, its version string, and the drive watcher that adds/removes a
 disc's files on insertion/eject."""
+import io
 import json
 import logging
+import logging.handlers
 import os
 import signal
 import subprocess
@@ -10,7 +12,7 @@ import sys
 import threading
 from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import Self, cast
+from typing import Self, cast, override
 from unittest.mock import Mock
 
 import pytest
@@ -19,9 +21,10 @@ import bd3d_fs
 import osplatform
 import sources
 from fakes import FakeBluray, opener
-from library import Library
+from library import Library, Shelf
 from osplatform import DriveStatus, default_mount_point
 from sources import Source, UnsupportedDiscError
+from status import DriveReport, StatusFile
 from test_library import DiscSource
 from tree import FileEntry, Tree
 
@@ -39,6 +42,27 @@ class FakeStop:
     def wait(self, timeout: float) -> bool:
         self.now += timeout
         return False
+
+
+class RecordingStatus(StatusFile):
+    """The status file, also keeping every report in order (#250)."""
+
+    def __init__(self, path: Path) -> None:
+        self.reports: list[DriveReport] = []
+        super().__init__(path)
+
+    @override
+    def report(self, device: str, report: DriveReport) -> None:
+        self.reports.append(report)
+        super().report(device, report)
+
+
+@pytest.fixture(autouse=True)
+def status_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """main() writes its status file here, never in the user's state folder."""
+    path = tmp_path / "state" / "status.json"
+    monkeypatch.setattr(bd3d_fs, "status_file_path", lambda: path)
+    return path
 
 
 def test_program_version(tmp_path: Path) -> None:
@@ -114,7 +138,8 @@ def test_watch_drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     fake_stop = FakeStop()
     monkeypatch.setattr(bd3d_fs.time, "monotonic", lambda: fake_stop.now)
     with pytest.raises(NoMoreStatusError):
-        bd3d_fs.watch_drive("/dev/sr0", Lib(), None, True, cast("threading.Event", fake_stop))
+        bd3d_fs.watch_drive("/dev/sr0", Lib(), None, True, StatusFile(tmp_path / "s.json"),
+                            cast("threading.Event", fake_stop))
     # 1st disc: cannot be opened, retried twice, then not again while it stays in;
     # a busy drive and a single "no disc" are not an eject; two in a row are;
     # the 2nd disc opens; the 3rd fails once (a read error) and opens on the retry
@@ -167,7 +192,8 @@ def test_watch_drive_does_not_retry_a_definitive_rejection(
     monkeypatch.setattr(bd3d_fs.time, "monotonic", lambda: fake_stop.now)
     with caplog.at_level(logging.INFO, logger=bd3d_fs.log.name), \
             pytest.raises(NoMoreStatusError):
-        bd3d_fs.watch_drive("/dev/sr0", Lib(), None, False, cast("threading.Event", fake_stop))
+        bd3d_fs.watch_drive("/dev/sr0", Lib(), None, False, StatusFile(tmp_path / "s.json"),
+                            cast("threading.Event", fake_stop))
     assert events == ["remove 0", "add"]
     assert next(opened, None) is None            # open_disc called exactly twice: no retry
     messages = [r.getMessage() for r in caplog.records]
@@ -175,10 +201,127 @@ def test_watch_drive_does_not_retry_a_definitive_rejection(
     assert not any("attempt 2" in m for m in messages)
 
 
+def test_watch_drive_reports_to_the_status_file(monkeypatch: pytest.MonkeyPatch,
+                                               tmp_path: Path) -> None:
+    """#250: what the tray reads. Empty at start, scanning while a disc is opened,
+    then ready with the disc's name, hash and lookup outcome, or error with the
+    reason; empty again on eject."""
+    ok, no_disc = DriveStatus.DISC, DriveStatus.EMPTY
+    statuses = iter([no_disc, ok, no_disc, no_disc, ok])
+
+    class NoMoreStatusError(Exception):
+        pass
+
+    def status(device: str) -> DriveStatus:
+        try:
+            return next(statuses)
+        except StopIteration:
+            raise NoMoreStatusError from None
+
+    movie = DiscSource(str(tmp_path / "d"))
+    movie.disc_name, movie.content_hash, movie.lookup_outcome = "TRON_LEGACY_3D", "ABC", "found"
+    opened = iter([movie, UnsupportedDiscError("/dev/sr0: BD+ disc: not decrypted")])
+
+    def open_disc(device: str, langs: list[str] | None, *,
+                  lookup_enabled: bool = False) -> list[Source]:
+        item = next(opened)
+        if isinstance(item, Exception):
+            raise item
+        return [item]
+
+    class Lib:
+        def add(self, source: Source) -> list[FileEntry]:
+            return []
+
+        def remove(self, entries: Sequence[FileEntry]) -> None:
+            pass
+
+    monkeypatch.setattr(bd3d_fs, "drive_status", status)
+    monkeypatch.setattr(bd3d_fs, "open_disc", open_disc)
+    recorder = RecordingStatus(tmp_path / "status.json")
+    fake_stop = FakeStop()
+    monkeypatch.setattr(bd3d_fs.time, "monotonic", lambda: fake_stop.now)
+    with pytest.raises(NoMoreStatusError):
+        bd3d_fs.watch_drive("/dev/sr0", Lib(), None, True, recorder,
+                            cast("threading.Event", fake_stop))
+    assert recorder.reports == [
+        DriveReport("empty"),
+        DriveReport("scanning"),
+        DriveReport("ready", title="TRON_LEGACY_3D", content_hash="ABC", lookup="found"),
+        DriveReport("empty"),
+        DriveReport("scanning"),
+        DriveReport("error", message="BD+ disc: not decrypted", retrying=False),
+    ]
+
+
+def test_watch_drive_reports_a_retry(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#250: a disc that fails once is reported as an error still being retried,
+    then ready once the next attempt opens it."""
+    statuses = iter([DriveStatus.DISC] * 3)
+
+    class NoMoreStatusError(Exception):
+        pass
+
+    def status(device: str) -> DriveStatus:
+        try:
+            return next(statuses)
+        except StopIteration:
+            raise NoMoreStatusError from None
+
+    opened = iter([OSError("read error"), DiscSource(str(tmp_path / "d"))])
+
+    def open_disc(device: str, langs: list[str] | None, *,
+                  lookup_enabled: bool = False) -> list[Source]:
+        item = next(opened)
+        if isinstance(item, Exception):
+            raise item
+        return [item]
+
+    class Lib:
+        def add(self, source: Source) -> list[FileEntry]:
+            return []
+
+    monkeypatch.setattr(bd3d_fs, "drive_status", status)
+    monkeypatch.setattr(bd3d_fs, "open_disc", open_disc)
+    monkeypatch.setattr(bd3d_fs, "RETRY_AFTER", 3)
+    recorder = RecordingStatus(tmp_path / "status.json")
+    fake_stop = FakeStop()
+    monkeypatch.setattr(bd3d_fs.time, "monotonic", lambda: fake_stop.now)
+    with pytest.raises(NoMoreStatusError):
+        bd3d_fs.watch_drive("/dev/sr0", cast("Shelf", Lib()), None, False, recorder,
+                            cast("threading.Event", fake_stop))
+    assert [(r.state, r.retrying) for r in recorder.reports] == [
+        ("empty", False), ("scanning", False), ("error", True), ("scanning", False),
+        ("ready", False)]
+
+
+def test_status_heartbeat_until_stopped(tmp_path: Path) -> None:
+    """#250: the file is rewritten every HEARTBEAT seconds until the program stops."""
+    beats: list[None] = []
+
+    class Counting(StatusFile):
+        @override
+        def heartbeat(self) -> None:
+            beats.append(None)
+
+    class TwoBeats:
+        def __init__(self) -> None:
+            self.waits: list[float] = []
+
+        def wait(self, timeout: float) -> bool:
+            self.waits.append(timeout)
+            return len(self.waits) > 2
+
+    stop = TwoBeats()
+    bd3d_fs.status_heartbeat(Counting(tmp_path / "s.json"), cast("threading.Event", stop))
+    assert len(beats) == 2
+    assert stop.waits == [bd3d_fs.HEARTBEAT] * 3
+
+
 @pytest.mark.parametrize("prefixed", [False, True])
 def test_watch_drive_logs_the_device_once(monkeypatch: pytest.MonkeyPatch,
                                           caplog: pytest.LogCaptureFixture,
-                                          prefixed: bool) -> None:
+                                          prefixed: bool, tmp_path: Path) -> None:
     device = "/dev/sr0"
     statuses = iter([DriveStatus.DISC])                       # disc ok, then no more polls
 
@@ -210,7 +353,8 @@ def test_watch_drive_logs_the_device_once(monkeypatch: pytest.MonkeyPatch,
     fake_stop = FakeStop()
     monkeypatch.setattr(bd3d_fs.time, "monotonic", lambda: fake_stop.now)
     with caplog.at_level(logging.INFO, logger=bd3d_fs.log.name), pytest.raises(NoMoreStatusError):
-        bd3d_fs.watch_drive(device, Lib(), None, False, cast("threading.Event", fake_stop))
+        bd3d_fs.watch_drive(device, Lib(), None, False, StatusFile(tmp_path / "s.json"),
+                            cast("threading.Event", fake_stop))
     messages = [r.getMessage() for r in caplog.records]
     assert f"{device}: no title found" in messages              # the device, exactly once
     assert f"{device}: {device}: no title found" not in messages
@@ -226,8 +370,10 @@ def signal_handlers() -> Iterator[None]:
 
 
 @pytest.mark.usefixtures("signal_handlers")
-def test_run_fails_when_a_watcher_dies(monkeypatch: pytest.MonkeyPatch) -> None:
-    # a dead watcher stops the program, instead of leaving it running deaf to its drive
+def test_run_fails_when_a_watcher_dies(monkeypatch: pytest.MonkeyPatch,
+                                      status_in_tmp: Path) -> None:
+    # a dead watcher stops the program, instead of leaving it running deaf to its drive;
+    # the status file says it is no longer running (#250)
     def broken(*args: object) -> None:
         raise OSError("drive gone")
 
@@ -235,6 +381,7 @@ def test_run_fails_when_a_watcher_dies(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(OSError, match="drive gone"):
         bd3d_fs.run(Tree(), cast("Library", Mock()), ["/dev/sr0"], None, use_fuse=False,
                     lookup_enabled=False)
+    assert json.loads(status_in_tmp.read_text(encoding="utf-8"))["running"] is False
 
 
 @pytest.mark.skipif(sys.platform == "win32",
@@ -731,3 +878,74 @@ def test_main_forwards_heavy_to_the_library(monkeypatch: pytest.MonkeyPatch, tmp
     bd3d_fs.main()
     lib = run.call_args.args[1]
     assert (lib.heavy, lib.light) == (heavy, light)
+
+
+def test_options_from_a_file(tmp_path: Path) -> None:
+    """The tray starts `spinema @<options file>` (#251): one option per line,
+    blank lines and # comments skipped, also usable by hand."""
+    options = tmp_path / "options.txt"
+    options.write_text("# Spinema options\n--lookup\n\n--audio-lang=ita,eng\n", encoding="utf-8")
+    args = bd3d_fs.build_parser().parse_args([f"@{options}", "x.mkv"])
+    assert args.lookup is True
+    assert args.audio_lang == "ita,eng"
+    assert args.sources == ["x.mkv"]
+
+
+def test_options_file_option_and_value_on_one_line(tmp_path: Path) -> None:
+    """`--audio-lang ita,eng`, as typed on a command line, works too."""
+    options = tmp_path / "options.txt"
+    options.write_text("--audio-lang ita,eng\n--loader  simple\n", encoding="utf-8")
+    args = bd3d_fs.build_parser().parse_args([f"@{options}", "x.mkv"])
+    assert args.audio_lang == "ita,eng"
+    assert args.loader == "simple"
+
+
+def test_options_file_comment_after_an_option(tmp_path: Path) -> None:
+    options = tmp_path / "options.txt"
+    options.write_text("--lookup   # names from TheDiscDB\n", encoding="utf-8")
+    args = bd3d_fs.build_parser().parse_args([f"@{options}", "x.mkv"])
+    assert args.lookup is True
+    assert args.sources == ["x.mkv"]
+
+
+def test_console_quiet_under_the_tray(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under the tray the console goes to a file that is never rotated: only
+    warnings there, the whole log stays in the rotated spinema.log."""
+    root = logging.getLogger()
+    console = logging.StreamHandler(io.StringIO())
+    rotated = logging.handlers.RotatingFileHandler(tmp_path / "x.log")
+    # only these: pytest's own capture handlers must keep their level
+    monkeypatch.setattr(root, "handlers", [console, rotated])
+    try:
+        bd3d_fs.quiet_console({"SPINEMA_STOP_ON_EOF": "1"})
+        assert console.level == logging.WARNING
+        assert rotated.level == logging.NOTSET
+        console.setLevel(logging.NOTSET)
+        bd3d_fs.quiet_console({})
+        assert console.level == logging.NOTSET
+    finally:
+        rotated.close()
+
+
+def test_stop_on_end_of_input_without_stdin() -> None:
+    """pythonw has no standard input: nothing to watch, no crash."""
+    stop = threading.Event()
+    assert bd3d_fs.watch_end_of_input(stop, {"SPINEMA_STOP_ON_EOF": "1"},
+                                      stream=None, stdin=None) is False
+
+
+def test_stop_on_end_of_input_sets_stop() -> None:
+    """The tray stops its Spinema by closing the pipe on its standard input: the
+    same clean stop as Ctrl+C, on Linux and Windows alike (#251)."""
+    stop = threading.Event()
+    bd3d_fs.stop_on_end_of_input(io.StringIO("ignored line\n"), stop)
+    assert stop.is_set()
+
+
+def test_stop_on_end_of_input_only_when_asked() -> None:
+    """In a terminal nobody closes stdin: the watcher starts only for the tray."""
+    stop = threading.Event()
+    assert bd3d_fs.watch_end_of_input(stop, {}) is False
+    assert bd3d_fs.watch_end_of_input(stop, {bd3d_fs.STOP_ON_EOF: "1"},
+                                      io.StringIO("")) is True
+    assert stop.wait(5)

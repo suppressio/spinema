@@ -361,3 +361,37 @@ def test_video_ts_sizes_lowercase_names(tmp_path: Path) -> None:
     iso.write_bytes(image)
     assert dvd.video_ts_sizes(str(iso)) == {"VIDEO_TS.IFO": 12_288, "VTS_02_0.VOB": 0}
 
+
+
+@pytest.mark.parametrize(("udf", "expected", "asked"),
+                         [(None, "ALIEN", ["E:"]), (b"", "ALIEN", ["E:"]),
+                          (b"ALIEN_DE", "ALIEN_DE", [])])
+def test_volume_id_falls_back_to_the_os_label(monkeypatch: pytest.MonkeyPatch,
+                                              udf: bytes | None, expected: str,
+                                              asked: list[str]) -> None:
+    # #217: the same fallback as the Blu-ray, when libdvdread finds no UDF label
+    class Lib:
+        def DVDOpen(self, path: bytes) -> int:  # noqa: N802  libdvdread's name
+            return 1
+
+        def DVDUDFVolumeInfo(self, d: int, buf: ctypes.Array[ctypes.c_char], size: int,  # noqa: N802
+                             *_a: object) -> int:
+            if udf is None:
+                return -1
+            buf.value = udf
+            return 0
+
+        def DVDClose(self, d: int) -> None:  # noqa: N802
+            pass
+
+    calls: list[str] = []
+
+    def volume_label(device: str) -> str:
+        calls.append(device)
+        return "ALIEN"
+
+    monkeypatch.setattr(dvd, "_dvdread", Lib)
+    monkeypatch.setattr(dvd, "volume_label", volume_label)
+    with dvd.Dvd("E:") as disc:
+        assert disc.volume_id() == expected
+    assert calls == asked

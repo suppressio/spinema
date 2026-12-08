@@ -2,13 +2,14 @@
 
 # Options in detail
 
-> Reference, current: every option of the program, for the native and the Docker path.
+> Reference, current: every option of the program, on Linux (package or script install), with Docker and on Windows.
 
 The defaults work: you only need this page to change what the share offers (languages, subtitles, quality) or how it behaves. Back to the [README](../README.md).
 
 **Where options go:**
-- native path: on the command line, e.g. `spinema --audio-lang ita,eng --subs ita,eng /dev/sr0`;
-- Docker: in `.env` (see `.env.example`), then `docker compose up -d`.
+- Linux, package or script install: on the command line, e.g. `spinema --audio-lang ita,eng --subs ita,eng /dev/sr0`;
+- Docker: in `.env` (see `.env.example`), then `docker compose up -d`;
+- Windows: on the command line of `spinema.cmd`, e.g. `"C:\Program Files\Spinema\spinema.cmd" --audio-lang ita,eng --subs ita,eng E:`. The command-line options are the same as on Linux.
 
 | Option | `.env` (Docker) | Command line (native) | Default |
 |---|---|---|---|
@@ -24,6 +25,7 @@ The defaults work: you only need this page to change what the share offers (lang
 | [Video encoder](#video-encoder) | `ENCODER` | `--encoder auto\|nvenc\|vaapi\|x264` | `auto` (NVENC, then VAAPI, then x264) |
 | [Share over Samba, DLNA, or both](#dlnaupnp-instead-of-samba) | `SHARE` | `--share samba\|dlna\|both` | `samba` |
 | [DLNA/HTTP port](#dlnaupnp-instead-of-samba) | `HTTP_PORT` | `--http-port` | `8201` |
+| [Share access: guest or password](#share-access-guest-or-password) | `SMB_ACCESS`, `SMB_PASSWORD` | `install.sh --share-access`, `sudo spinema-share` | guest |
 | [Online episode titles](#online-episode-lookup) | `LOOKUP=on\|off` | `--lookup` | off |
 | Mount point | — | `--mount` | `/srv/spinema/Disks`; Windows: `C:\Program Files\Spinema\share\Disks` |
 | [Program log file](#logs) | — | `--log path` or `none` | `~/.local/state/spinema/spinema.log` |
@@ -98,6 +100,16 @@ spinema --share dlna --audio-lang ita,eng /dev/sr0
 - Docker, DLNA only: `docker compose -f docker-compose.yml -f docker-compose.dlna.yml up -d --build` — no Samba, no FUSE, no port 445 (a Blu-ray drive named by `DRIVE` in `.env` is passed on by itself, no line to uncomment); it uses the host network, since SSDP discovery is multicast (`HTTP_PORT` in `.env` sets the port). DLNA together with Samba: `docker compose -f docker-compose.yml -f docker-compose.both.yml up -d --build`, also on the host network, so Samba uses the host's port 445 directly (`SMB_PORT` does not apply).
 - Native install: `scripts/install.sh --share dlna` skips Samba and system FUSE packages, the FUSE mount and `smb.conf` entirely. The Samba path uses the vendored `mfusepy.py` adapter with the system `fuse3` runtime; `scripts/install.sh --share both` installs both paths. Running it again with `both` after a `dlna` install adds the Samba/FUSE pieces it had skipped. `scripts/update.sh` keeps the kind chosen at install time.
 
+## Share access: guest or password
+
+The Samba share `[Spinema]` is read-only and opens without a password (guest), as most players expect. To ask for one instead, switch it to **password**: the player then logs in as the user `spinema` with the password you choose. The choice belongs to the system, not to the program: switch it with admin rights, at any time, without reinstalling.
+
+- Native install or `.deb`: `sudo spinema-share password` asks the password (run it again to change it), `sudo spinema-share guest` goes back, `sudo spinema-share status` prints the current mode. `scripts/install.sh --share-access password` does it at install time; `update.sh` (which also installs `spinema-share` on an install from before it), a new `.deb` and `dpkg-reconfigure` keep the mode and the password.
+- Docker: `SMB_ACCESS=password` and `SMB_PASSWORD=...` in `.env` (anyone who can run `docker inspect` can read it).
+- Switching closes the share: a player that is connected, even in the middle of a movie, has to open it again, under the new mode.
+- Password mode adds a system user `spinema` without a login shell and a Samba user of the same name; guest mode removes the Samba user.
+- Windows: the choice is made on the installer's *Network share* page and changes the sharing of the whole PC, not only Spinema's share; see [WINDOWS.md](WINDOWS.md).
+
 ## Audio languages
 
 By default every language on the disc is offered, one track each (the best one: DTS-HD MA, DTS, AC-3... before TrueHD). `--audio-lang ita,eng` limits the choice and sets the order.
@@ -158,7 +170,7 @@ It is also shown when a file is opened and its start is not ready yet, so the mo
 - `--loader video.mp4`: your own animation, any short video that loops cleanly. 16:9: shown in both eyes on 3D movies. Side by side (3840x1080): in 3D on 3D movies, its left eye on 2D ones.
 - `--loader-3d video.mp4`: a different side-by-side video for 3D movies only.
 
-The animations shipped (`loaders/retrowave.mp4`, 1 MB, side by side; `loaders/simple.mp4`, 100 KB) are made from scratch in Blender: no images or fonts of anyone else. The scripts that render them are in [bluray3d-xr-loaders](https://github.com/suppressio/bluray3d-xr-loaders).
+The animations shipped (`loaders/retrowave.mp4`, 1 MB, side by side; `loaders/simple.mp4`, 100 KB) are made from scratch in Blender: no images or fonts of anyone else. The scripts that render them are in [spinema-assets](https://github.com/suppressio/spinema-assets).
 
 ## Video encoder
 
@@ -169,7 +181,7 @@ video encoder: vaapi (/dev/dri/renderD128)
 
 `--encoder nvenc|vaapi|x264` forces one instead of choosing automatically. Its test encode still runs: if it fails, the program **stops at startup** with a clear message rather than silently falling back to a slower encoder.
 
-Docker: `ENCODER` in `.env`, plus the matching compose override to reach the GPU — `docker-compose.nvidia.yml` for NVENC, `docker-compose.vaapi.yml` for VAAPI (see the [README](../README.md#docker)).
+Docker: `ENCODER` in `.env`, plus the matching compose override to reach the GPU — `docker-compose.nvidia.yml` for NVENC, `docker-compose.vaapi.yml` for VAAPI (see [INSTALLATION.md](INSTALLATION.md#docker)).
 
 ## Logs
 

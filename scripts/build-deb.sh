@@ -30,12 +30,16 @@ strip --strip-unneeded "$edge264/edge264mvc_test" "$edge264/libedge264mvc.so.2"
 install -d "$package/DEBIAN" \
     "$package/opt/spinema/app" \
     "$package/opt/spinema/loaders" \
+    "$package/opt/spinema/icons" \
     "$package/opt/spinema/bin" \
     "$package/usr/bin" \
+    "$package/usr/share/applications" \
     "$package/usr/share/doc/spinema" \
     "$package/usr/share/lintian/overrides"
 install -m 644 "$REPO_DIR"/src/*.py "$package/opt/spinema/app/"
 install -m 644 "$REPO_DIR"/loaders/*.mp4 "$package/opt/spinema/loaders/"
+# the tray icon (src/tray_icon.py looks for it next to loaders/); the .ico is Windows'
+install -m 644 "$REPO_DIR/icons/spinema.png" "$package/opt/spinema/icons/"
 install -m 755 "$edge264/edge264mvc_test" "$package/opt/spinema/bin/"
 install -m 644 "$edge264/libedge264mvc.so.2" "$package/opt/spinema/bin/"
 install -m 644 "$edge264/LICENSE_BSD.txt" "$package/usr/share/doc/spinema/"
@@ -62,6 +66,12 @@ cat > "$package/usr/bin/spinema" <<'WRAPPER'
 PATH="/opt/spinema/bin:$PATH" exec python3 /opt/spinema/app/bd3d_fs.py "$@"
 WRAPPER
 chmod 755 "$package/usr/bin/spinema"
+# the tray (#265): its modules are Recommends, so a headless install pulls none
+install -m 755 "$REPO_DIR/scripts/spinema-tray" "$package/usr/bin/spinema-tray"
+# the application menu's launcher; also what a user copies into ~/.config/autostart
+install -D -m 644 "$REPO_DIR/scripts/spinema-tray.desktop" \
+    "$package/usr/share/applications/spinema-tray.desktop"
+install -D -m 755 "$REPO_DIR/scripts/spinema-share" "$package/usr/sbin/spinema-share"
 
 cat > "$package/DEBIAN/control" <<CONTROL
 Package: spinema
@@ -71,7 +81,8 @@ Priority: optional
 Architecture: amd64
 Maintainer: Suppressio <suppressio@users.noreply.github.com>
 Depends: libc6, python3 (>= 3.12), ffmpeg, libbluray4 | libbluray2, libaacs0, libbdplus0, libdvdread8t64 | libdvdread8
-Recommends: fuse3, samba
+Recommends: fuse3, samba, python3-pystray, python3-pil, python3-tk
+Suggests: libdvd-pkg
 Replaces: bluray3d-xr
 Conflicts: bluray3d-xr
 Description: Stream Blu-ray and DVD movies over the home network, including 3D

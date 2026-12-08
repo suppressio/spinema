@@ -29,7 +29,7 @@ step "pyright (strict)"
 "${bin}/pyright" --pythonpath "${pybin}"
 step "shellcheck"
 # on its own line: in "a && b", set -e ignores a's failure
-"${bin}/shellcheck" scripts/*.sh scripts/deb-postinst scripts/deb-postrm docker/*.sh
+"${bin}/shellcheck" scripts/*.sh scripts/deb-postinst scripts/deb-postrm scripts/spinema-share docker/*.sh
 echo "ok"
 step "tests"
 "${pybin}" -m pytest -q

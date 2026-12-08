@@ -50,6 +50,27 @@ if [ ! -x "$PREFIX/bin/edge264mvc_test" ] || [ "$(cat "$PREFIX/bin/edge264.commi
     exec "$REPO_DIR/scripts/install.sh" ${share:+--share "$share"}
 fi
 
+# the share tool (#235), which install.sh installs: an install from before it has
+# none. Not with --share dlna (no Samba share), nor when a .deb owns the install
+# (it ships its own in /usr/sbin). Before the up-to-date exit, so it always lands;
+# sudo only when it differs, so an up-to-date run asks for nothing.
+if [ "$share" != dlna ] && ! dpkg -S "$PREFIX" >/dev/null 2>&1 \
+        && ! cmp -s "$REPO_DIR/scripts/spinema-share" /usr/local/sbin/spinema-share; then
+    sudo install -m 755 "$REPO_DIR/scripts/spinema-share" /usr/local/sbin/spinema-share
+fi
+
+# the tray's files (#265), which an install from before it lacks: the icon next
+# to the loaders, the command and the menu's launcher. Same rule as the share
+# tool; compared first, so an up-to-date run asks for no password.
+if ! dpkg -S "$PREFIX" >/dev/null 2>&1; then
+    for item in "icons/spinema.png 644 $PREFIX/icons/spinema.png" \
+                "scripts/spinema-tray 755 /usr/local/bin/spinema-tray" \
+                "scripts/spinema-tray.desktop 644 /usr/local/share/applications/spinema-tray.desktop"; do
+        read -r source mode destination <<<"$item"
+        cmp -s "$REPO_DIR/$source" "$destination" || sudo install -D -m "$mode" "$REPO_DIR/$source" "$destination"
+    done
+fi
+
 if [ "$old" = "$new" ]; then
     echo "Already up to date ($new)."
     exit 0

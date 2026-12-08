@@ -52,6 +52,9 @@ class FakeBluray:
         return clpi(3_000_000, EPS, extents=list(range(0, 3_000_000, 50_000)),
                     pid=0x1012 if dep else 0x1011)
 
+    def list_dir(self, path: str) -> list[str]:
+        return []                   # no stream file listed: no content hash (#250)
+
     def close(self) -> None:
         self.closed = True
 

@@ -3,21 +3,30 @@
 # sudo only where needed. Safe to run again (it skips what is already done;
 # e.g. re-running with --share both after --share dlna adds Samba and FUSE).
 #
-# Usage: install.sh [--share samba|dlna|both]   (default: samba)
+# Usage: install.sh [--share samba|dlna|both] [--share-access guest|password]
 #   samba (default): Samba only, as before.
 #   dlna: skips the FUSE/Samba packages, the FUSE mount and smb.conf.
 #   both: installs everything.
+#   --share-access: how the Samba share is opened (default: as it is, else guest);
+#     password asks it once; change it later with  sudo spinema-share password
+#   --tray: also the Python modules of the tray icon (spinema-tray); its files
+#     (command, icon, launcher) are always installed
 #
 # What it changes on the system (undo with scripts/uninstall.sh):
 #   - apt packages: ffmpeg python3 libbluray libaacs libbdplus libdvdread
-#                   (+ build tools for edge264), and with --share samba/both:
-#                   fuse3 samba
-#   - /opt/spinema                edge264 decoder + the program
+#                   (+ build tools for edge264), with --share samba/both:
+#                   fuse3 samba, with --tray: python3-pystray python3-pil python3-tk
+#   - /opt/spinema                edge264 decoder + the program (+ icons/)
 #   - /usr/local/bin/spinema      command to start it
+#   - /usr/local/bin/spinema-tray command to start the tray icon
+#   - /usr/local/sbin/spinema-share  switches the share between guest and password
+#                                 (--share samba/both); password mode adds the
+#                                 system user and Samba user spinema
+#   - /usr/local/share/applications/spinema-tray.desktop  the tray's menu entry
 #   - /srv/spinema                plain folder; spinema creates and mounts Disks
 #                                 inside it itself (--share samba/both)
 #   - /etc/fuse.conf              enables user_allow_other (--share samba/both)
-#   - /etc/samba/smb.conf         adds the read-only guest share [Spinema] (--share samba/both)
+#   - /etc/samba/smb.conf         adds the read-only share [Spinema] (--share samba/both)
 set -euo pipefail
 
 PREFIX=/opt/spinema
@@ -31,17 +40,28 @@ REPO_DIR=$(cd "$(dirname "$0")/.." && pwd)
 ME=$(id -un)
 
 SHARE=samba
+ACCESS=
+TRAY=
+USAGE="Usage: $0 [--share samba|dlna|both] [--share-access guest|password] [--tray]"
 while [ $# -gt 0 ]; do
     case "$1" in
-        --share) [ $# -ge 2 ] || { echo "Usage: $0 [--share samba|dlna|both]"; exit 1; }
+        --tray) TRAY=1; shift ;;
+        --share) [ $# -ge 2 ] || { echo "$USAGE"; exit 1; }
                  SHARE="$2"; shift 2 ;;
         --share=*) SHARE="${1#--share=}"; shift ;;
-        *) echo "Usage: $0 [--share samba|dlna|both]"; exit 1 ;;
+        --share-access) [ $# -ge 2 ] || { echo "$USAGE"; exit 1; }
+                 ACCESS="$2"; shift 2 ;;
+        --share-access=*) ACCESS="${1#--share-access=}"; shift ;;
+        *) echo "$USAGE"; exit 1 ;;
     esac
 done
 case "$SHARE" in
     samba|dlna|both) ;;
     *) echo "--share must be samba, dlna or both (got: $SHARE)"; exit 1 ;;
+esac
+case "$ACCESS" in
+    ''|guest|password) ;;
+    *) echo "--share-access must be guest or password (got: $ACCESS)"; exit 1 ;;
 esac
 
 step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
@@ -107,6 +127,8 @@ libdvdread=libdvdread8
 apt-cache show libdvdread8t64 >/dev/null 2>&1 && libdvdread=libdvdread8t64
 packages=(ffmpeg python3 "$libbluray" libaacs0 libbdplus0 "$libdvdread" git build-essential ca-certificates)
 case "$SHARE" in samba|both) packages+=(fuse3 samba) ;; esac
+# the tray's modules, asked for only: a headless install pulls no desktop library
+packages+=(${TRAY:+python3-pystray python3-pil python3-tk})
 sudo apt-get install -y --no-install-recommends "${packages[@]}"
 
 step "2/5 edge264-mvc decoder (MVC 3D)"
@@ -134,6 +156,12 @@ step "3/5 Program"
 sudo install -d "$PREFIX/app"
 sudo install -m 644 "$REPO_DIR"/src/*.py "$PREFIX/app/"
 sudo install -D -m 644 -t "$PREFIX/loaders" "$REPO_DIR"/loaders/*.mp4
+# the tray (#265): its icon next to the loaders (src/tray_icon.py), the command,
+# the menu's launcher (also what a user copies into ~/.config/autostart)
+sudo install -D -m 644 -t "$PREFIX/icons" "$REPO_DIR"/icons/spinema.png
+sudo install -m 755 "$REPO_DIR/scripts/spinema-tray" /usr/local/bin/spinema-tray
+sudo install -D -m 644 "$REPO_DIR/scripts/spinema-tray.desktop" \
+    /usr/local/share/applications/spinema-tray.desktop
 # the release (git tag) installed, e.g. v1.0.0; shown by spinema --version
 version=$(git -C "$REPO_DIR" describe --tags --always 2>/dev/null || echo unknown)
 echo "$version" | sudo tee "$PREFIX/app/version" >/dev/null
@@ -157,6 +185,18 @@ step "5/5 Samba share [Spinema]"
 if [ "$SHARE" = dlna ]; then
     echo "skipped (--share dlna: Samba not needed)"
 else
+    # no --share-access: keep how the share was opened (update.sh re-runs this script)
+    if [ -z "$ACCESS" ]; then
+        ACCESS=$(SPINEMA_SMB_CONF=/etc/samba/smb.conf sh "$REPO_DIR/scripts/spinema-share" status)
+        [ "$ACCESS" != none ] || ACCESS=guest
+    fi
+    sudo install -m 755 "$REPO_DIR/scripts/spinema-share" /usr/local/sbin/spinema-share
+    # written in its mode from the start, so a failure never opens it to guests
+    if [ "$ACCESS" = password ]; then
+        access_lines=$'   guest ok = no\n   valid users = spinema'
+    else
+        access_lines="   guest ok = yes"
+    fi
     if grep -qF "$MARK_BEGIN" /etc/samba/smb.conf; then
         sudo sed -i "/^${MARK_BEGIN}\$/,/^${MARK_END}\$/d" /etc/samba/smb.conf
     fi
@@ -167,14 +207,20 @@ $MARK_BEGIN
    path = $BASE
    comment = Blu-ray and DVD, played on the fly
    read only = yes
-   guest ok = yes
+$access_lines
    browseable = yes
    force user = $ME
 $MARK_END
 SHARE
     testparm -s >/dev/null 2>&1 || { echo "smb.conf check failed: run 'testparm' to see why"; exit 1; }
+    # the Samba user: password asks only when none is set yet; guest removes it
+    if [ "$ACCESS" = password ]; then
+        sudo /usr/local/sbin/spinema-share password --keep
+    else
+        sudo /usr/local/sbin/spinema-share guest >/dev/null
+    fi
     sudo systemctl restart smbd 2>/dev/null || sudo service smbd restart
-    echo "Samba share [Spinema] active"
+    echo "Samba share [Spinema] active ($ACCESS)"
 fi
 
 # Firewall: only suggest, never open ports on our own
@@ -226,3 +272,8 @@ case "$SHARE" in
         printf 'Then on the glasses open the network share \\\\%s\\Spinema\\Disks, or look for "spinema" among the DLNA/media servers it finds\n' "$(hostname -I | awk '{print $1}')" ;;
 esac
 echo "Stop it with Ctrl+C."
+if [ -z "$TRAY" ]; then
+    printf '\nThe tray icon (spinema-tray, in the application menu) needs:  sudo apt install python3-pystray python3-pil python3-tk\n'
+else
+    printf '\nThe tray icon is in the application menu as "Spinema tray" (command: spinema-tray).\n'
+fi

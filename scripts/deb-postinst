@@ -31,12 +31,33 @@ if [ -f /etc/fuse.conf ] && ! grep -qxF user_allow_other /etc/fuse.conf; then
     printf '%s\n' user_allow_other >> /etc/fuse.conf
 fi
 
+# libdvdcss is not in the package (Debian does not ship it either): say how to
+# get it, as install.sh does. Before the Samba part, which may end the script.
+# libdvdcss hint: begin
+# the package is amd64: an i386 libdvdcss alone does not count
+if ! ldconfig -p 2>/dev/null | grep -q 'libdvdcss\.so\.2 (libc6,x86-64)'; then
+    cat >&2 <<'HINT'
+spinema: encrypted DVDs (CSS) need libdvdcss, not installed by this package. On Debian/Ubuntu:
+    sudo apt install libdvd-pkg && sudo dpkg-reconfigure libdvd-pkg   (Debian: "contrib")
+HINT
+fi
+# libdvdcss hint: end
+
 # the Samba server, not only smb.conf: samba-common (pulled in by desktops)
 # writes smb.conf without smbd or testparm
 command -v smbd >/dev/null || exit 0
 if [ ! -f "$smb_conf" ]; then
     echo "spinema: $smb_conf not found, [Spinema] share not added: run 'sudo dpkg-reconfigure spinema' once Samba is configured" >&2
     exit 0
+fi
+# how the share is opened (spinema-share) survives the block being rewritten:
+# written in its mode from the start, so a failure never opens it to guests
+access=$(SPINEMA_SMB_CONF="$smb_conf" /usr/sbin/spinema-share status)
+if [ "$access" = password ]; then
+    access_lines="   guest ok = no
+   valid users = spinema"
+else
+    access_lines="   guest ok = yes"
 fi
 if grep -qF "$mark_begin" "$smb_conf"; then
     sed -i "/^${mark_begin}\$/,/^${mark_end}\$/d" "$smb_conf"
@@ -50,12 +71,18 @@ $mark_begin
    path = $base
    comment = Blu-ray and DVD, played on the fly
    read only = yes
-   guest ok = yes
+$access_lines
    browseable = yes
 $mark_end
 SHARE
 
 testparm -s >/dev/null
+# the Samba user is normally there already (nothing is asked); if it is gone
+# (Samba reinstalled), the share stays closed until a password is set again
+if [ "$access" = password ]; then
+    /usr/sbin/spinema-share password --keep </dev/null >/dev/null ||
+        echo "spinema: the [Spinema] share needs a password: run 'sudo spinema-share password'" >&2
+fi
 if [ -d /run/systemd/system ] && command -v deb-systemd-invoke >/dev/null; then
     deb-systemd-invoke reload smbd.service || true
 fi

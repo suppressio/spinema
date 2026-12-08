@@ -5,6 +5,7 @@ by flipping the WINDOWS flag and replacing kernel32 with a fake, the same
 trick used below for fcntl on Linux."""
 import ctypes
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -207,6 +208,8 @@ def test_load_library_prefers_the_system_lookup(monkeypatch: pytest.MonkeyPatch)
         tried.append(name)
         return LIB
 
+    # Linux and macOS: on Windows the bare names go first (#224)
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
     monkeypatch.setattr(osplatform.ctypes.util, "find_library", found)
     monkeypatch.setattr(osplatform.ctypes, "CDLL", cdll)
     assert osplatform.load_library("bluray", "apt install libbluray2") is LIB
@@ -310,6 +313,42 @@ def test_load_library_on_windows_without_the_folder_uses_the_system_lookup(
     osplatform.load_library("bluray", "install libbluray")
     assert added == []
     assert loaded == ["libbluray-4.dll"]
+
+
+def test_load_library_on_windows_prefers_our_folder_over_path(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # #224: find_library searches PATH on Windows; another media app's bluray.dll
+    # there must not win over <Program Files>\Spinema\dll. The bare names resolve
+    # through add_dll_directory (and System32), never PATH: they go first
+    _, _, loaded = _windows_library_dir(monkeypatch, tmp_path, ["libbluray-4.dll"])
+
+    def on_path(name: str) -> str | None:
+        return "C:\\Other\\bluray.dll"
+
+    monkeypatch.setattr(osplatform.ctypes.util, "find_library", on_path)
+    osplatform.load_library("bluray", "install libbluray")
+    assert loaded == ["libbluray-4.dll"]
+
+
+def test_load_library_on_windows_falls_back_to_path_last(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # a developer's DLLs only on PATH, no install: still found, after every bare name
+    _, _, loaded = _windows_library_dir(monkeypatch, tmp_path, [])
+    monkeypatch.setenv("PROGRAMW6432", str(tmp_path / "elsewhere"))
+
+    def on_path(name: str) -> str | None:
+        return "C:\\Dev\\bluray.dll"
+
+    def cdll(name: str) -> ctypes.CDLL:
+        loaded.append(name)
+        if name != "C:\\Dev\\bluray.dll":
+            raise OSError("not found")
+        return LIB
+
+    monkeypatch.setattr(osplatform.ctypes.util, "find_library", on_path)
+    monkeypatch.setattr(osplatform.ctypes, "CDLL", cdll)
+    assert osplatform.load_library("bluray", "install libbluray") is LIB
+    assert loaded == [*osplatform._names("bluray"), "C:\\Dev\\bluray.dll"]
 
 
 def test_load_library_on_windows_a_broken_companion_says_which(
@@ -626,3 +665,189 @@ def test_multicast_bind_address(monkeypatch: pytest.MonkeyPatch, windows: bool,
     # bind a multicast address (WinError 10049, checked on Windows 11)
     monkeypatch.setattr(osplatform, "WINDOWS", windows)
     assert osplatform.multicast_bind_address("239.255.255.250") == expected
+
+
+def _fake_volume_information(label: str, ok: bool = True) -> SimpleNamespace:
+    roots: list[str] = []
+
+    def get_volume_information_w(root: str, buf: ctypes.Array[ctypes.c_wchar], size: int,
+                                 *_a: object) -> bool:
+        roots.append(root)
+        assert size == len(buf)
+        buf.value = label
+        return ok
+
+    return SimpleNamespace(GetVolumeInformationW=get_volume_information_w, roots=roots)
+
+
+@pytest.mark.parametrize("device", ["E:", "e:", "E:\\", "E:/"])
+def test_volume_label_on_windows_reads_the_drive_root(monkeypatch: pytest.MonkeyPatch,
+                                                      device: str) -> None:
+    # #217: libbluray reads "E:" as a folder and leaves udf_volume_id empty
+    fake = _fake_volume_information("PREDATOR_2_F4")
+    monkeypatch.setattr(osplatform, "WINDOWS", True)
+    monkeypatch.setattr(osplatform, "kernel32", fake)
+    assert osplatform.volume_label(device) == "PREDATOR_2_F4"
+    assert fake.roots == [f"{device[0]}:\\"]
+
+
+def test_volume_label_on_windows_failure_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(osplatform, "WINDOWS", True)
+    monkeypatch.setattr(osplatform, "kernel32", _fake_volume_information("junk", ok=False))
+    assert osplatform.volume_label("E:") == ""
+
+
+@pytest.mark.parametrize("path", [r"C:\discs\predator.iso", r"C:\discs\PREDATOR", "\\\\.\\E:"])
+def test_volume_label_on_windows_only_for_a_drive_letter(monkeypatch: pytest.MonkeyPatch,
+                                                         path: str) -> None:
+    # an image or a folder lives on another volume: its label is not the disc's
+    fake = _fake_volume_information("WINDOWS_C")
+    monkeypatch.setattr(osplatform, "WINDOWS", True)
+    monkeypatch.setattr(osplatform, "kernel32", fake)
+    assert osplatform.volume_label(path) == ""
+    assert fake.roots == []
+
+
+def test_volume_label_elsewhere_is_left_to_the_disc_libraries(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
+    monkeypatch.setattr(osplatform, "kernel32", None)
+    assert osplatform.volume_label("/dev/sr0") == ""
+
+
+def _never_mounted(_device: str) -> bool:
+    return False
+
+
+def _always_mounted(_device: str) -> bool:
+    return True
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fcntl is POSIX only")
+def test_eject_linux_sends_cdromeject(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    calls: list[int] = []
+
+    def ioctl(fd: int, request: int, arg: int = 0) -> int:
+        calls.append(request)
+        return 0
+
+    device = tmp_path / "sr0"
+    device.touch()
+    monkeypatch.setattr(osplatform, "LINUX", True)
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
+    monkeypatch.setattr(osplatform, "fcntl", SimpleNamespace(ioctl=ioctl))
+    monkeypatch.setattr(osplatform, "_mounted", _never_mounted)
+    assert osplatform.eject(str(device)) is True
+    # the door unlocked first, as util-linux's eject does: a lock left by the mount
+    # (or by libbluray) makes CDROMEJECT succeed without opening the tray (seen on KDE)
+    assert calls == [0x5329, 0x5309]                       # CDROM_LOCKDOOR 0, CDROMEJECT
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fcntl is POSIX only")
+def test_eject_linux_unmounts_the_desktops_automount_first(monkeypatch: pytest.MonkeyPatch,
+                                                           tmp_path: Path) -> None:
+    """A desktop mounts a data disc by itself (udisks): while it is mounted the
+    kernel keeps the tray locked and CDROMEJECT does nothing (seen on KDE)."""
+    order: list[str] = []
+    device = tmp_path / "sr0"
+    device.touch()
+    monkeypatch.setattr(osplatform, "LINUX", True)
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
+    monkeypatch.setattr(osplatform, "_mounted", _always_mounted)
+    monkeypatch.setattr(osplatform, "fcntl",
+                        SimpleNamespace(ioctl=lambda *_a: order.append("ioctl") or 0))  # pyright: ignore[reportUnknownLambdaType]
+
+    def run(args: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        order.append(" ".join(args))
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(osplatform.subprocess, "run", run)
+    assert osplatform.eject(str(device)) is True
+    assert order == [f"udisksctl unmount --no-user-interaction -b {device}", "ioctl", "ioctl"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fcntl is POSIX only")
+def test_eject_linux_still_mounted_is_false(monkeypatch: pytest.MonkeyPatch,
+                                            tmp_path: Path) -> None:
+    device = tmp_path / "sr0"
+    device.touch()
+    monkeypatch.setattr(osplatform, "LINUX", True)
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
+    monkeypatch.setattr(osplatform, "_mounted", _always_mounted)
+
+    def run(args: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 1)       # busy, or no udisks
+
+    monkeypatch.setattr(osplatform.subprocess, "run", run)
+    assert osplatform.eject(str(device)) is False
+
+
+def test_mounted_reads_the_mount_table(tmp_path: Path) -> None:
+    mounts = tmp_path / "mounts"
+    mounts.write_text("/dev/sr0 /run/media/u/BLADE_RUNNER udf ro 0 0\n"
+                      "proc /proc proc rw 0 0\n", encoding="utf-8")
+    assert osplatform._mounted("/dev/sr0", mounts) is True
+    assert osplatform._mounted("/dev/sr1", mounts) is False
+    assert osplatform._mounted("/dev/sr0", tmp_path / "missing") is False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fcntl is POSIX only")
+def test_eject_linux_failure_is_false(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def fail(fd: int, request: int, arg: int = 0) -> int:
+        raise OSError("drive busy")
+
+    device = tmp_path / "sr0"
+    device.touch()
+    monkeypatch.setattr(osplatform, "LINUX", True)
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
+    monkeypatch.setattr(osplatform, "fcntl", SimpleNamespace(ioctl=fail))
+    monkeypatch.setattr(osplatform, "_mounted", _never_mounted)
+    assert osplatform.eject(str(device)) is False
+    assert osplatform.eject(str(tmp_path / "missing")) is False
+
+
+def test_eject_windows_sends_eject_media(monkeypatch: pytest.MonkeyPatch) -> None:
+    codes: list[int] = []
+
+    def device_io_control(_handle: int, code: int, *_a: object) -> bool:
+        codes.append(code)
+        return True
+
+    fake = _fake_kernel32(ok=True)
+    fake.DeviceIoControl = device_io_control
+    monkeypatch.setattr(osplatform, "WINDOWS", True)
+    monkeypatch.setattr(osplatform, "kernel32", fake)
+    assert osplatform.eject("D:") is True
+    # lock, dismount, allow removal, eject: Explorer's mount locks the tray too
+    assert codes == [0x90018, 0x90020, 0x2D4804, 0x2D4808]
+    assert fake.calls.opened == ["\\\\.\\D:"]
+    assert fake.calls.closed == [1]
+
+
+@pytest.mark.parametrize("handle", [None, 0, -1, 2**64 - 1, 2**32 - 1])
+def test_eject_windows_cannot_open_is_false(monkeypatch: pytest.MonkeyPatch,
+                                            handle: int | None) -> None:
+    """CreateFileW's HANDLE comes back from ctypes as None (NULL) or as the
+    unsigned INVALID_HANDLE_VALUE, never as -1."""
+    monkeypatch.setattr(osplatform, "WINDOWS", True)
+    fake = _fake_kernel32(handle=handle)  # pyright: ignore[reportArgumentType]
+    monkeypatch.setattr(osplatform, "kernel32", fake)
+    assert osplatform.eject("D:") is False
+    assert fake.calls.closed == []
+
+
+def test_config_dir_under_xdg_config_home(monkeypatch: pytest.MonkeyPatch,
+                                          tmp_path: Path) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", False)
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert osplatform.default_config_dir() == tmp_path / "spinema"
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    assert osplatform.default_config_dir() == Path.home() / ".config" / "spinema"
+
+
+def test_config_dir_on_windows_under_appdata(monkeypatch: pytest.MonkeyPatch,
+                                             tmp_path: Path) -> None:
+    monkeypatch.setattr(osplatform, "WINDOWS", True)
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    assert osplatform.default_config_dir() == tmp_path / "spinema"

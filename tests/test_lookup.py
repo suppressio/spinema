@@ -14,8 +14,9 @@ import lookup
 
 
 def episode_titles(content_hash: str, playlists: list[str]) -> list[str | None]:
-    """The title disc_roles() gives each playlist, None where it has none."""
-    roles = lookup.disc_roles(content_hash, playlists)
+    """The title disc_roles() gives each playlist, None where it has none (or
+    when TheDiscDB could not be asked: disc_roles() None)."""
+    roles = lookup.disc_roles(content_hash, playlists) or {}
     return [roles[p].title if p in roles else None for p in playlists]
 
 
@@ -251,7 +252,8 @@ def test_number(value: object, expected: int | None) -> None:
 
 def test_disc_roles_network_error(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_http(monkeypatch, error=OSError("unreachable"))
-    assert lookup.disc_roles("HASH1", ["00070"]) == {}
+    # None, not {}: "could not ask" is not "not catalogued" (#250)
+    assert lookup.disc_roles("HASH1", ["00070"]) is None
 
 
 def test_query_asks_for_roles(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -33,6 +33,73 @@ def test_native_installer_dependency_modes() -> None:
     assert "python3-trio" not in optional
 
 
+TRAY_FILES = ("icons/spinema.png", "spinema-tray", "spinema-tray.desktop")
+
+
+def test_tray_is_opt_in_on_the_native_install() -> None:
+    """#265: --tray adds pystray, Pillow and tkinter; without it no desktop
+    library is installed, while the tray's files (command, icon, launcher) are."""
+    assert "--tray) TRAY=1; shift ;;" in INSTALL
+    base = INSTALL.split("packages=(", 1)[1].split(")", 1)[0]
+    assert "pystray" not in base and "python3-tk" not in base
+    assert "packages+=(${TRAY:+python3-pystray python3-pil python3-tk})" in INSTALL
+    for name in TRAY_FILES:
+        assert name in INSTALL, name
+    for name in TRAY_FILES:
+        assert name in (ROOT / "scripts/update.sh").read_text(encoding="utf-8"), name
+
+
+def test_uninstaller_removes_the_tray_launcher() -> None:
+    # the .desktop in the menu would start a command that is gone
+    for name in ("spinema-tray", "spinema-tray.desktop"):
+        assert name in UNINSTALL, name
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sh")
+def test_tray_command_names_the_missing_modules(tmp_path: Path) -> None:
+    """Without the Recommends the launcher says what to install, in one line
+    instead of a traceback; with them it runs tray.py next to bd3d_fs.py.
+    The modules are looked up, never imported: pystray opens the X display as
+    soon as it is imported."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    # the stand-in says "missing" for pystray and tkinter, "there" for PIL
+    stub = bin_dir / "python3"
+    stub.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        "    *\"find_spec('PIL')\"*) exit 0 ;;\n"
+        "    *\"find_spec('pystray')\"*|*\"find_spec('tkinter')\"*) exit 1 ;;\n"
+        "esac\n"
+        "exit 1\n", encoding="utf-8")
+    stub.chmod(0o755)
+    notified = tmp_path / "notify.log"
+    (bin_dir / "notify-send").write_text(
+        f'#!/bin/sh\necho "$*" >> "{notified}"\n', encoding="utf-8")
+    (bin_dir / "notify-send").chmod(0o755)
+    shell = shutil.which("sh") or "sh"
+    command = ROOT / "scripts/spinema-tray"
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    result = subprocess.run([shell, str(command)], env=env, capture_output=True, text=True,
+                            check=False)
+    assert result.returncode == 1
+    hint = "Debian/Ubuntu: sudo apt install python3-pystray python3-pil python3-tk"
+    assert f"spinema-tray needs these Python modules: pystray tkinter\n{hint}\n" == result.stderr
+    # no terminal to read it from: a desktop notification (stderr is a pipe here)
+    notification = notified.read_text(encoding="utf-8")
+    assert f"Spinema tray Missing Python modules: pystray tkinter. {hint}\n" in notification
+
+    # every module there: the tray runs with bin/ first, as the spinema command does
+    stub.write_text('#!/bin/sh\ncase "$1" in -c) exit 0 ;; esac\necho "python3 $*"\n',
+                    encoding="utf-8")
+    stub.chmod(0o755)
+    notifications = notified.read_text(encoding="utf-8")
+    result = subprocess.run([shell, str(command), "--example"], env=env, capture_output=True,
+                            text=True, check=True)
+    assert result.stdout.strip() == "python3 /opt/spinema/app/tray.py --example"
+    assert notified.read_text(encoding="utf-8") == notifications     # nothing new
+
+
 def test_uninstaller_does_not_claim_removed_python_packages() -> None:
     assert "python3-pyfuse3" not in UNINSTALL
     assert "python3-trio" not in UNINSTALL
@@ -142,3 +209,45 @@ def test_windows_edge264_build_is_portable_and_self_contained() -> None:
     assert "CFLAGS=-march=x86-64 VARIANTS=x86-64-v2,x86-64-v3,logs" in windows  # as the .deb
     for name in ("edge264mvc.2.dll", "edge264mvc_test.exe", "edge264.commit", "LICENSE_BSD.txt"):
         assert name in windows
+
+
+def _run_uninstaller(tmp_path: Path, owned: str) -> tuple[str, str]:
+    """uninstall.sh with sudo, dpkg and the mount tools replaced by stubs: sudo
+    only records what it was asked to run; dpkg -S owns the paths in `owned`."""
+    bash = shutil.which("bash")
+    if bash is None or sys.platform == "win32":
+        pytest.skip("needs a POSIX bash")
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    log = tmp_path / "sudo.log"
+    for name, body in {
+        "sudo": f'echo "$*" >> "{log}"',
+        # dpkg -S prints "package: path"; here the package is named after the folder
+        "dpkg": 'for p in $OWNED; do [ "$2" = "$p" ] && { echo "${p#/opt/}: $p"; exit 0; }; '
+                "done; exit 1",
+        "mountpoint": "exit 1",
+        "grep": "exit 1",          # no Spinema block in smb.conf
+    }.items():
+        stub = stubs / name
+        stub.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        stub.chmod(0o755)
+    env = {**os.environ, "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}", "OWNED": owned}
+    result = subprocess.run([bash, str(ROOT / "scripts/uninstall.sh")], env=env,
+                            capture_output=True, text=True, check=True)
+    return result.stdout, log.read_text(encoding="utf-8")
+
+
+def test_uninstaller_leaves_a_folder_the_deb_owns(tmp_path: Path) -> None:
+    # #190: rm -rf under dpkg's feet left the package listed with its files gone
+    out, sudo = _run_uninstaller(tmp_path, "/opt/spinema")
+    removed = next(line for line in sudo.splitlines() if line.startswith("rm "))
+    assert "/opt/spinema " not in f"{removed} "
+    assert "/opt/bluray3d-xr" in removed
+    assert "sudo apt remove spinema" in out
+
+
+def test_uninstaller_removes_a_script_install(tmp_path: Path) -> None:
+    out, sudo = _run_uninstaller(tmp_path, "")
+    removed = next(line for line in sudo.splitlines() if line.startswith("rm "))
+    assert "/opt/spinema " in f"{removed} " and "/opt/bluray3d-xr" in removed
+    assert "apt remove" not in out

@@ -10,7 +10,7 @@ Come avviare il programma da un clone, dove stanno le cose nel codice, cosa cont
 
 ## Preparazione
 
-1. Fai una volta l'installazione nativa (lo [script nativo](../README.it.md#script-nativo-da-una-copia-del-progetto) nel README), compresa la condivisione Samba. Installa anche tutto quello che serve a un clone:
+1. Fai una volta l'installazione nativa (lo [script da una copia del progetto](INSTALLATION.it.md#script-da-una-copia-del-progetto)), compresa la condivisione Samba. Installa anche tutto quello che serve a un clone:
    - i pacchetti di sistema (FFmpeg, libbluray, libdvdread, fuse3; Samba quando usi la condivisione Samba);
    - il decoder edge264 in `/opt/spinema/bin`;
    - la cartella semplice `/srv/spinema` (spinema monta `Disks` al suo interno a ogni avvio);
@@ -54,7 +54,8 @@ Come avviare il programma da un clone, dove stanno le cose nel codice, cosa cont
 | `src/didl.py` | DIDL-Lite (l'XML con cui si elencano i contenuti) e le buste SOAP di ContentDirectory (Browse) e ConnectionManager: solo costruzione di stringhe, nessun parser XML su input non fidato. |
 | `src/ssdp.py` | SSDP: risponde a M-SEARCH e manda NOTIFY ssdp:alive/byebye, così i renderer DLNA trovano il server senza conoscerne l'indirizzo. |
 | `src/dlna.py` | Collega http_server.py, didl.py e ssdp.py in un unico MediaServer: la descrizione del device, gli endpoint di controllo ContentDirectory/ConnectionManager, e l'avvio/stop del responder SSDP. |
-| `loaders/` | Le animazioni di caricamento incluse nel programma. Gli script Blender che le generano sono in [bluray3d-xr-loaders](https://github.com/suppressio/bluray3d-xr-loaders). |
+| `loaders/` | Le animazioni di caricamento incluse nel programma. Gli script Blender che le generano sono in [spinema-assets](https://github.com/suppressio/spinema-assets). |
+| `icons/` | L'icona della tray (`spinema.png`, `spinema.ico` con tutte le dimensioni per Windows), fatta da `icon_tray.py` in [spinema-assets](https://github.com/suppressio/spinema-assets); la tray ci disegna sopra i suoi stati (`src/tray_icon.py`). |
 | `tools/bdprobe.c` | La prima sonda del progetto (fase 0 della roadmap): apre un disco con libbluray e salva l'inizio del flusso 3D. |
 | `src/mfusepy.py` | Adapter FUSE vendored usato solo dal percorso Samba/both; viene caricato condizionalmente e parla con il runtime libfuse3 di sistema. |
 
@@ -67,7 +68,7 @@ Il codice, i commenti e i messaggi del log sono in inglese. La documentazione è
 ## Controlli e test
 
 ```bash
-scripts/check.sh                  # quello che GitHub esegue a ogni push
+scripts/check.sh                  # quello che GitHub esegue a ogni pull request
 scripts/check.sh --integration    # anche i test sul disco nel lettore
 ```
 
@@ -77,7 +78,7 @@ scripts/check.sh --integration    # anche i test sul disco nel lettore
 - **shellcheck**: gli script in `scripts/` e `docker/`;
 - **gli unit test**.
 
-Al primo avvio crea `.venv` con gli strumenti alle versioni fissate in `requirements-dev.txt`. Le dipendenze del programma vengono dal sistema. GitHub esegue lo stesso script su Ubuntu 24.04, macOS e Windows (`.github/workflows/check.yml`): gli unit test, ruff e pyright restano verdi su tutti e tre mentre il refactor v1.3 rende portabile il nucleo; su macOS e Windows si saltano le parti ancora legate a Linux (FUSE, l'ioctl del lettore, il test di arresto con SIGTERM; `dpkg` per i controlli sulla versione Debian) e non girano i test di integrazione (lì niente disco, niente FUSE). Uno skip di pytest non nasconde il codice a pyright: una chiamata solo POSIX sta dietro `if sys.platform != "win32"` (o dopo `if sys.platform == "win32": raise ...`), che pyright legge come confine di piattaforma.
+Al primo avvio crea `.venv` con gli strumenti alle versioni fissate in `requirements-dev.txt`. Le dipendenze del programma vengono dal sistema. GitHub esegue lo stesso script (`.github/workflows/check.yml`) a ogni pull request e a ogni push su `next` e `main`, su Ubuntu 24.04 e Windows; su macOS solo per la pull request di release (`next` → `main`), per una pull request con l'etichetta `macos` (mettila quando una modifica riguarda macOS: i controlli ripartono) e quando lo si avvia a mano dalla scheda Actions, perché il port per macOS (#9) non è iniziato (#258). Gli unit test, ruff e pyright restano verdi su tutti e tre (macOS controllato al più tardi dalla pull request di release) mentre il refactor v1.3 rende portabile il nucleo; su macOS e Windows si saltano le parti ancora legate a Linux (FUSE, l'ioctl del lettore, il test di arresto con SIGTERM; `dpkg` per i controlli sulla versione Debian) e non girano i test di integrazione (lì niente disco, niente FUSE). Uno skip di pytest non nasconde il codice a pyright: una chiamata solo POSIX sta dietro `if sys.platform != "win32"` (o dopo `if sys.platform == "win32": raise ...`), che pyright legge come confine di piattaforma.
 
 ### Unit test (`tests/`)
 
@@ -224,14 +225,61 @@ scripts/build-edge264-windows.sh            # dist/windows/: edge264mvc_test.exe
 
 I due file vanno messi uno accanto all'altro e non serve altro: il runtime di MinGW e winpthreads sono collegati staticamente, importano solo `KERNEL32.dll` e `msvcrt.dll`. La licenza BSD di edge264 (`LICENSE_BSD.txt`) va distribuita insieme a loro. La build è portabile come quella del `.deb` (x86-64 di base, varianti più veloci scelte durante l'esecuzione).
 
+GitHub esegue lo stesso script in `debian:trixie` (`.github/workflows/edge264-windows.yml`) a ogni pull request che lo modifica o che cambia il commit fissato in `install.sh`, verifica che i file siano binari Windows x86-64 e li conserva come artefatto `spinema-edge264-windows`, da cui li prende l'installer per Windows (#107); si può anche avviare a mano dalla scheda Actions.
+
 Per verificare una build, decodifica lo stesso input su Linux e su Windows e confronta i frame: `edge264mvc_test - -O < input.264` su entrambi, poi un MD5 per ogni frame Y4M. L'input è quello che `disc_reader.py` scrive per un titolo 3D (vedi *Smontare una pipeline*). Verificato per #105 su una VM Windows 11 con 2 core: ogni frame identico a Linux (1243 frame di un Blu-ray 3D), circa 4,3 volte il tempo reale (Linux su 2 core dell'host: circa 6 volte).
+
+## Windows: i file dell'installer
+
+`scripts/build-windows-files.sh` prepara, su Linux, la cartella che l'installer per Windows (#107) mette in `C:\Program Files\Spinema`. Ogni download è fissato con il suo sha256:
+
+| Cartella | Cosa | Da dove |
+|---|---|---|
+| `python\` | pacchetto embeddable di Python; il suo `._pth` aggiunge `Lib` e `..\src`. A Spinema stesso basta la libreria standard. Alla tray (#266) servono tkinter, pystray e Pillow, che in un pacchetto embeddable non hanno posto: tkinter (`_tkinter.pyd` e le sue DLL flat in `python\`, `Lib\tkinter`) viene dall'installer della stessa versione di Python, trovato dal nome del suo MSI, "Tcl/Tk Support"; pystray e six vengono da PyPI, spacchettati a mano in `Lib` (niente pip, niente site-packages). Ogni download è fissato con il suo sha256 | python.org, PyPI |
+| `src\`, `loaders\`, `icons\` | il programma, con un file `version`; l'icona della tray | questo repository |
+| `tcl\` | gli script di Tk, per la finestra log della tray | l'installer di python.org |
+| `dll\` | libbluray, libaacs, libbdplus e solo le DLL che importano; le copie `libaacs.dll` e `libbdplus.dll`, i nomi che libbluray carica (#223) | pacchetti MSYS2 ucrt64 elencati in `scripts/windows/msys2-packages.txt` |
+| `dll\` | `libdvdread-8.dll`, compilata **senza** collegarla a libdvdcss: carica `libdvdcss-2.dll` durante l'esecuzione se l'utente ce l'ha, come quella di Debian. Quella di MSYS2 la collega, e senza libdvdcss nessun DVD funzionerebbe | `scripts/build-libdvdread-windows.sh` (sorgente VideoLAN) |
+| `bin\` | `ffmpeg.exe`, `ffprobe.exe` (build statica GPL); edge264 | la build di fine mese di BtbN (BtbN la conserva, le giornaliere spariscono dopo due settimane); `scripts/build-edge264-windows.sh` o `EDGE264_DIR` |
+| `licenses\` | la licenza di tutto quanto sopra | ciascuna sorgente |
+
+libdvdcss e le chiavi AACS non sono incluse, la stessa linea del `.deb`: se le procura l'utente. Alla fine `scripts/windows/pe_imports.py` legge la tabella degli import di ogni `.exe`, `.dll` e `.pyd` e fallisce se uno importa una DLL che non è né distribuita accanto a lui né parte di Windows; con `--closure` sceglie le DLL di `dll\`.
+
+```bash
+sudo apt install gcc-mingw-w64-x86-64-win32 gcc-mingw-w64-x86-64-posix make git meson ninja-build curl xz-utils zstd unzip cabextract msitools
+scripts/build-windows-files.sh              # dist/windows/Spinema/, download conservati in ~/.cache/spinema-windows
+```
+
+GitHub lo esegue in `debian:trixie` (`.github/workflows/windows-files.yml`) a ogni pull request che lo modifica, e conserva l'albero come artefatto `spinema-windows-files`. Verificato per #231 sulla VM Windows 11: con quell'albero in `C:\Program Files\Spinema` e nessun'altra preparazione, `--dump-structure` su Predator 2 (AACS + BD+) ha funzionato e ha letto l'etichetta del volume. Verificato per #266 (2026-12-08): dall'albero installato tkinter (Tk 9.0.4), pystray e Pillow si importano, e una finestra Tk si apre.
+
+## Windows: l'installer
+
+`scripts/build-windows-installer.sh` racchiude l'albero di `scripts/build-windows-files.sh` in un installer NSIS (`scripts/windows/spinema-installer.nsi`), compilato con `makensis` su Linux:
+
+```bash
+sudo apt install gcc-mingw-w64-x86-64-win32 gcc-mingw-w64-x86-64-posix make git meson ninja-build curl xz-utils zstd unzip cabextract msitools nsis
+scripts/build-windows-installer.sh          # dist/windows/spinema-installer.exe
+```
+
+Per macchina, come admin (`RequestExecutionLevel admin`). Cosa installa in `C:\Program Files\Spinema`, oltre all'albero sopra:
+
+- `spinema.cmd` (`scripts/windows/spinema.cmd`): mette `bin\` davanti nel `PATH` ed esegue `python\python.exe src\bd3d_fs.py`. Un collegamento nel menu Start lo lancia senza argomenti: ogni unità trovata, condivisa su SMB, lo stesso predefinito di `scripts/install.sh` su Linux. Nessun avvio automatico (la stessa scelta di Linux).
+- *Spinema tray* (#266): un collegamento a `python\pythonw.exe src\tray.py` (nessuna finestra console), con `icons\spinema.ico`. È `tray.py` stesso a mettere `bin\` davanti nel `PATH`, perché avvia Spinema senza passare da `spinema.cmd`. "Avvia al logon" è una casella della pagina della tray nell'installer, deselezionata: se spuntata, un collegamento va nella cartella Esecuzione automatica di ogni utente (l'installazione è per macchina), che il disinstallatore rimuove. La guida utente è [WINDOWS.it.md](WINDOWS.it.md).
+- l'MSI di WinFsp (fissato con il suo sha256, come tutto in `scripts/build-windows-files.sh`), installato in silenzio (`msiexec /quiet`) solo quando manca `HKLM\SOFTWARE\WinFsp\InstallDir` — la stessa chiave di registro che legge `mfusepy.py` per trovare WinFsp.
+- `tools\spinema-share.ps1` (#234, #236) e `share\` (Modify per `BUILTIN\Users`, `icacls ... *S-1-5-32-545:(OI)(CI)M`: Spinema stesso monta `Disks` lì dentro). Una pagina dell'installer legge prima la condivisione del PC (`spinema-share.ps1 probe`, con lo strumento estratto nella cartella dei plugin, perché nulla è ancora installato), poi offre di lasciarla com'è (predefinito, ed è ciò che fa un'installazione silenziosa), oppure di passare tutto il PC ad accesso guest o a condivisione protetta da password; cosa cambia ogni scelta è spiegato agli utenti in [WINDOWS.it.md](WINDOWS.it.md). La scelta arriva allo strumento tramite la PowerShell a 64 bit (`$WINDIR\sysnative\WindowsPowerShell\v1.0\powershell.exe`, mai quella a 32 bit sotto cui gira NSIS stesso: lì non c'è il modulo `LocalAccounts`, e il suo `HKLM\SOFTWARE` è `WOW6432Node`). Una password viene scritta in un file temporaneo e passata in pipe (`< file`, non sulla riga di comando, dove la colonna riga di comando del Task Manager la mostrerebbe), il file viene cancellato subito dopo. Il suo collegamento nel menu Start, *Spinema - share*, ha il contrassegno *Esegui come amministratore* (lo strumento rifiuta un'avvio senza elevazione): NSIS non ha un'opzione per quel contrassegno, quindi l'installer lo scrive nel file `.lnk`, come per *Spinema - get libdvdcss*.
+- due regole del firewall in ingresso (`netsh advfirewall firewall add rule ... profile=private`) per `python\python.exe`, la porta del server DLNA (predefinita 8201/TCP) e l'SSDP (1900/UDP): aggiunte prima che Spinema sia mai in ascolto, così nessun avviso (né una regola Block creata in silenzio su uno annullato) può comparire. Una regola solo sulla porta non basta: Windows chiede comunque per il programma, e le regole Block lasciate da un avviso annullato vincono su qualunque regola Allow (*Windows port* in `docs/RESEARCH.it.md`). L'installer le cancella per nome prima di aggiungerle, perché `netsh` non toglie i doppioni e l'installer può essere rieseguito sopra un'installazione.
+- un'ultima pagina che indica dove va il database delle chiavi AACS (`%APPDATA%\aacs\KEYDB.cfg`) e che libdvdcss non è incluso (la stessa scelta del `.deb`). libdvdcss arriva solo su richiesta: `tools\get-libdvdcss.py` — eseguito con `python\python.exe` come amministratore, dal *Spinema - get libdvdcss* nel menu Start o da una casella non spuntata della pagina finale — chiede, poi scarica il pacchetto MSYS2 fissato `mingw-w64-ucrt-x86_64-libdvdcss-1.6.0-1-any.pkg.tar.zst` (verificato con il suo sha256) e mette `libdvdcss-2.dll` in `python\`, accanto a `python.exe` (libdvdread lo carica con `LoadLibraryExA("libdvdcss-2.dll", NULL, 0)`, quindi vale l'ordine di ricerca standard delle DLL, che parte dalla cartella dell'eseguibile), e la sua licenza in `licenses\libdvdcss\`.
+
+Il disinstallatore chiama `spinema-share.ps1 remove` (la condivisione e l'utente `spinema`; le impostazioni di condivisione del PC restano), poi `changes`: se Spinema aveva cambiato quelle impostazioni chiede, con "no" predefinito e mai in una disinstallazione silenziosa, se eseguire `restore`, che rimette i valori registrati dallo strumento prima della sua prima modifica in `HKLM\SOFTWARE\Spinema`. Poi cancella quella chiave (nella vista a 64 bit) e le regole del firewall; poi i file, il collegamento e la voce di disinstallazione nel registro. WinFsp resta installato (altri programmi potrebbero usarlo).
+
+GitHub esegue la build in `debian:trixie` (`.github/workflows/windows-installer.yml`) a ogni pull request che la modifica, e conserva `spinema-installer.exe` come artefatto `spinema-windows-installer`; a una release pubblicata lo allega anche alla release (#260). Verificato sulla VM Windows 11 per #232 (2026-12-05/06), con il lettore passato alla VM: installazione grafica e silenziosa, ogni scelta della pagina della condivisione, Predator 2 (AACS + BD+) e un DVD CSS letti dall'utente normale (libdvdcss dalla pagina finale), la condivisione e il DLNA raggiunti da un'altra macchina senza avvisi del firewall, una disinstallazione silenziosa e `restore` eseguito a mano. Verificato per #266 (2026-12-08): un'installazione silenziosa sopra la vecchia (i file e il collegamento della tray arrivano, nessun collegamento in Esecuzione automatica). Non ancora verificata: la domanda di ripristino del disinstallatore nell'interfaccia grafica.
 
 ---
 
 ## Release
 
 1. Tutto nei commit, `scripts/check.sh` pulito, il controllo di GitHub verde.
-2. Un tag annotato e la release: `git tag -a v1.2.0 -m v1.2.0 && git push origin v1.2.0`, poi `gh release create v1.2.0` con le note.
+2. Un tag annotato e la release: `git tag -a v1.2.0 -m v1.2.0 && git push origin v1.2.0`, poi `gh release create v1.2.0` con le note. Il `.deb` (`.github/workflows/deb.yml`) e `spinema-installer.exe` (`.github/workflows/windows-installer.yml`) li allega GitHub da solo, compilati dal tag.
 3. `install.sh`, `update.sh` e l'immagine Docker scrivono il tag in un file `version` accanto al programma. Gli utenti aggiornano con `scripts/update.sh`.
 
 I numeri di versione seguono cosa cambia per chi usa il programma: una funzione nuova o un nuovo tipo di disco è una versione minore (1.1 → 1.2), solo correzioni una patch (1.1.0 → 1.1.1).

@@ -1,0 +1,74 @@
+name: Windows installer
+
+# Builds the Windows installer (scripts/build-windows-installer.sh, #232): the tree
+# scripts/build-windows-files.sh assembles, the launcher, the WinFsp MSI, compiled
+# with makensis into spinema-installer.exe (scripts/windows/spinema-installer.nsi).
+# Kept as the spinema-windows-installer artifact, and attached to a published release
+# (#260), as deb.yml does with the .deb. Installing it and reading a real
+# disc needs a Windows VM: see docs/DEVELOPMENT.md.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  push:
+    branches: [next]
+    paths:
+      - scripts/build-windows-installer.sh
+      - scripts/build-windows-files.sh
+      - scripts/build-libdvdread-windows.sh
+      - scripts/build-edge264-windows.sh
+      - scripts/windows/**
+      - scripts/install.sh
+      - LICENSE
+      - .github/workflows/windows-installer.yml
+  pull_request:
+    paths:
+      - scripts/build-windows-installer.sh
+      - scripts/build-windows-files.sh
+      - scripts/build-libdvdread-windows.sh
+      - scripts/build-edge264-windows.sh
+      - scripts/windows/**
+      - scripts/install.sh
+      - LICENSE
+      - .github/workflows/windows-installer.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+    steps:
+      - name: Build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-win32 gcc-mingw-w64-x86-64-posix \
+            make git meson ninja-build curl xz-utils zstd unzip python3 nsis ca-certificates cabextract msitools
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # git describe for the version shown by the installer
+      - name: Build
+        run: bash scripts/build-windows-installer.sh dist/windows
+      - uses: actions/upload-artifact@v7
+        with:
+          name: spinema-windows-installer
+          path: dist/windows/spinema-installer.exe
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'release' && github.event.action == 'published'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: spinema-windows-installer
+          path: dist
+      - name: Attach installer to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" dist/spinema-installer.exe --clobber --repo "$GITHUB_REPOSITORY"

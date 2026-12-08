@@ -1,8 +1,8 @@
-🌐 [English](ROADMAP.md) | **Italiano**
+🌐 [English](HISTORY.md) | **Italiano**
 
-# Roadmap
+# Storia: come sono state costruite le prime versioni
 
-> Piano, tenuto aggiornato: cosa è fatto e cosa viene dopo. La sezione *Fasi* è il resoconto storico di come è stata costruita e verificata la prima strada 3D, e non viene aggiornata.
+> **Documento storico**, non più aggiornato: era la roadmap delle prime versioni, fino a Blu-ray 2D, DVD e sottotitoli, e racconta come è stata costruita e verificata la strada 3D, fase per fase. Quello che viene dopo è pianificato nelle [milestone di GitHub](https://github.com/suppressio/spinema/milestones); come funziona il programma oggi è in [ARCHITECTURE.it.md](ARCHITECTURE.it.md), le scelte sulla decifratura nel [README](../README.it.md#decifratura-le-chiavi-le-porti-tu).
 
 ## Stato
 

@@ -85,7 +85,8 @@ D'ora in poi si aggiungono solo i dischi con qualcosa di particolare: un problem
 
 ## Sul PC
 
-- **Linux**: Debian testing (installazione nativa); lo script di installazione verificato anche in container puliti di Debian 13 e Ubuntu 24.04 (FFmpeg 7.1 e 6.1), e l'immagine Docker.
+- **Linux**: Debian testing (installazione nativa); lo script di installazione verificato anche in container puliti di Debian 13 e Ubuntu 24.04 (FFmpeg 7.1 e 6.1), dove la CI installa anche il `.deb` a ogni sua modifica; e l'immagine Docker.
+- **Windows**: Windows 11 in una VM (QEMU/KVM, 2 core) con il lettore SATA del PC passato alla VM, con l'[installer](../README.it.md#installare-su-windows): Predator 2 (AACS + BD+, chiavi in `%APPDATA%`) e un DVD CSS (libdvdcss scaricata dall'ultima pagina dell'installer), letti dall'utente normale; la condivisione e il DLNA raggiunti da un'altra macchina. edge264 dà gli stessi fotogrammi che su Linux (circa 4,3 volte il tempo reale su 2 core). Non ancora provati: un disco 3D riprodotto su Windows, un PC Windows vero.
 - **Decifratura**: libaacs con un `KEYDB.cfg`, e MakeMKV 2.0.0 (libmmbd, solo AACS); cartelle BDMV decifrate.
 - **Codifica**: NVIDIA NVENC, Intel VAAPI e x264 sulla CPU (per VAAPI vedi sotto).
 - **Lettore**: un lettore Blu-ray SATA interno; espulsione e inserimento mentre il programma gira.

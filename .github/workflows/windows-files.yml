@@ -1,0 +1,50 @@
+name: Windows files
+
+# Assembles the folder the Windows installer installs (scripts/build-windows-files.sh,
+# #231): Python, the program, the disc DLLs, libdvdread, ffmpeg, edge264, licences.
+# The script fails if a shipped binary imports a DLL that is neither shipped nor
+# part of Windows. The tree is kept as the spinema-windows-files artifact.
+on:
+  workflow_dispatch:
+  push:
+    branches: [next]
+    paths:
+      - scripts/build-windows-files.sh
+      - scripts/build-libdvdread-windows.sh
+      - scripts/build-edge264-windows.sh
+      - scripts/windows/**
+      - scripts/install.sh
+      - .github/workflows/windows-files.yml
+  pull_request:
+    paths:
+      - scripts/build-windows-files.sh
+      - scripts/build-libdvdread-windows.sh
+      - scripts/build-edge264-windows.sh
+      - scripts/windows/**
+      - scripts/install.sh
+      - .github/workflows/windows-files.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+    steps:
+      - name: Build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-win32 gcc-mingw-w64-x86-64-posix \
+            make git meson ninja-build curl xz-utils zstd unzip python3 ca-certificates cabextract msitools
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # git describe for the version file
+      - name: Build
+        run: bash scripts/build-windows-files.sh dist/windows/Spinema
+      - uses: actions/upload-artifact@v7
+        with:
+          name: spinema-windows-files
+          path: dist/windows/Spinema/
+          if-no-files-found: error

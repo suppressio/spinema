@@ -1,7 +1,9 @@
 # Development tools, pinned so every machine and CI check the same way.
 # scripts/check.sh installs them in .venv (which also sees the system's packages).
 pytest==9.2.0
-hypothesis==6.170.15
-ruff==0.17.4
+hypothesis==6.170.23
+ruff==0.17.6
 pyright==1.1.414
 shellcheck-py==0.11.0.1
+# the tray draws its icon with it (src/tray_icon.py): its tests run, not skip
+pillow==13.0.0

@@ -17,6 +17,7 @@ import ctypes.util
 import glob
 import logging
 import os
+import re
 import string
 import subprocess
 import sys
@@ -54,6 +55,12 @@ if sys.platform == "win32":
     kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
     kernel32.GetDriveTypeW.restype = wintypes.UINT
     kernel32.GetDriveTypeW.argtypes = (wintypes.LPCWSTR,)
+    kernel32.GetVolumeInformationW.restype = wintypes.BOOL
+    kernel32.GetVolumeInformationW.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD,
+                                                ctypes.POINTER(wintypes.DWORD),
+                                                ctypes.POINTER(wintypes.DWORD),
+                                                ctypes.POINTER(wintypes.DWORD),
+                                                wintypes.LPWSTR, wintypes.DWORD)
 else:
     kernel32 = None
 
@@ -78,6 +85,12 @@ _FILE_SHARE_WRITE = 0x00000002
 _OPEN_EXISTING = 3
 _FILE_ATTRIBUTE_NORMAL = 0x80
 _INVALID_HANDLE_VALUE = -1
+
+
+def _no_handle(handle: int | None) -> bool:
+    """CreateFileW failed: ctypes gives NULL as None and INVALID_HANDLE_VALUE as
+    an unsigned number (2**64 - 1 on 64-bit Python), -1 only from tests."""
+    return handle is None or handle == 0 or handle in (-1, 2**32 - 1, 2**64 - 1)
 _IOCTL_STORAGE_CHECK_VERIFY = 0x002D4800
 _ERROR_NOT_READY = 21
 _DRIVE_CDROM = 5
@@ -88,7 +101,7 @@ def _drive_status_windows(device: str) -> DriveStatus:
     handle = k.CreateFileW(f"\\\\.\\{device}", _GENERIC_READ,
                             _FILE_SHARE_READ | _FILE_SHARE_WRITE, None,
                             _OPEN_EXISTING, _FILE_ATTRIBUTE_NORMAL, None)
-    if handle in (0, _INVALID_HANDLE_VALUE):
+    if _no_handle(handle):
         return DriveStatus.UNKNOWN
     try:
         returned = wintypes.DWORD()
@@ -123,6 +136,90 @@ def _drive_status_linux(device: str) -> DriveStatus:
     return DriveStatus.UNKNOWN
 
 
+# CDROMEJECT from linux/cdrom.h; IOCTL_STORAGE_EJECT_MEDIA = CTL_CODE(0x2d, 0x202,
+# METHOD_BUFFERED, FILE_READ_ACCESS) from winioctl.h
+_CDROMEJECT = 0x5309
+_CDROM_LOCKDOOR = 0x5329
+_IOCTL_STORAGE_EJECT_MEDIA = 0x002D4808
+# Explorer mounts a disc's volume, which keeps the tray locked: Microsoft's eject
+# sequence (KB165721) locks and dismounts it and allows removal first. Lock and
+# dismount are best effort: a volume nobody mounted needs neither.
+_FSCTL_LOCK_VOLUME = 0x00090018
+_FSCTL_DISMOUNT_VOLUME = 0x00090020
+_IOCTL_STORAGE_MEDIA_REMOVAL = 0x002D4804
+
+
+def _eject_windows(device: str) -> bool:
+    k = cast(ctypes.CDLL, kernel32)
+    handle = k.CreateFileW(f"\\\\.\\{device}", _GENERIC_READ,
+                            _FILE_SHARE_READ | _FILE_SHARE_WRITE, None,
+                            _OPEN_EXISTING, _FILE_ATTRIBUTE_NORMAL, None)
+    if _no_handle(handle):
+        return False
+    try:
+        returned = wintypes.DWORD()
+        for code in (_FSCTL_LOCK_VOLUME, _FSCTL_DISMOUNT_VOLUME):
+            k.DeviceIoControl(handle, code, None, 0, None, 0, ctypes.byref(returned), None)
+        allow = ctypes.c_byte(0)         # PREVENT_MEDIA_REMOVAL { PreventMediaRemoval: FALSE }
+        k.DeviceIoControl(handle, _IOCTL_STORAGE_MEDIA_REMOVAL, ctypes.byref(allow), 1,
+                          None, 0, ctypes.byref(returned), None)
+        return bool(k.DeviceIoControl(handle, _IOCTL_STORAGE_EJECT_MEDIA, None, 0,
+                                      None, 0, ctypes.byref(returned), None))
+    finally:
+        k.CloseHandle(handle)
+
+
+def _mounted(device: str, mounts: Path = Path("/proc/self/mounts")) -> bool:
+    """Whether a filesystem of the device is mounted (the desktop's automount)."""
+    try:
+        lines = mounts.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return False
+    real = os.path.realpath(device)
+    return any(line.split(" ", 1)[0] in (device, real) for line in lines)
+
+
+def _eject_linux(device: str) -> bool:
+    if sys.platform == "win32":          # for pyright: fcntl is POSIX only
+        return False
+    # a desktop mounts a data disc by itself (udisks), and while it is mounted the
+    # kernel keeps the tray locked: CDROMEJECT then succeeds and nothing moves (seen
+    # on KDE). udisks, which mounted it, unmounts it for the user, no root needed.
+    if _mounted(device):
+        try:
+            unmount = subprocess.run(
+                ["udisksctl", "unmount", "--no-user-interaction", "-b", device],
+                capture_output=True, text=True, check=False, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        if unmount.returncode != 0:
+            log.warning("%s: cannot unmount it before ejecting: %s", device,
+                        (unmount.stderr or "").strip())
+            return False
+    try:
+        fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        # unlocked first, as util-linux's eject does: with the door locked (by the
+        # mount, or libbluray) CDROMEJECT succeeds and the tray stays shut
+        fcntl.ioctl(fd, _CDROM_LOCKDOOR, 0)
+        fcntl.ioctl(fd, _CDROMEJECT, 0)
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+def eject(device: str) -> bool:
+    """Open the drive's tray (spinema-tray's Eject, #251). False when the drive
+    refused or could not be opened. The drive watcher then sees the disc gone."""
+    if WINDOWS:
+        return _eject_windows(device)
+    return _eject_linux(device) if LINUX else False
+
+
 def drive_status(device: str) -> DriveStatus:
     """Ask the drive whether a disc is in, without reading it. A busy drive can
     answer "not ready" or fail the call: that is not an eject (UNKNOWN)."""
@@ -139,6 +236,26 @@ def list_drives() -> list[str]:
         return sorted(f"{letter}:" for letter in string.ascii_uppercase
                       if k.GetDriveTypeW(f"{letter}:\\") == _DRIVE_CDROM)
     return sorted(glob.glob("/dev/sr*")) if LINUX else []
+
+
+_DRIVE_LETTER = re.compile(r"[A-Za-z]:[\\/]?")
+_MAX_PATH = 260
+
+
+def volume_label(device: str) -> str:
+    """The disc's volume label as the OS reports it, for when libbluray or
+    libdvdread give none: on Windows they read a drive letter ("E:") as a folder,
+    not through their own UDF reader, so the UDF volume id stays empty (#217).
+    Only for a drive letter: an image or a folder sits on another volume, whose
+    label is not the disc's. Elsewhere the libraries read it themselves: ""."""
+    if not WINDOWS or not _DRIVE_LETTER.fullmatch(device):
+        return ""
+    k = cast(ctypes.CDLL, kernel32)
+    buf = ctypes.create_unicode_buffer(_MAX_PATH + 1)
+    if not k.GetVolumeInformationW(f"{device[0]}:\\", buf, len(buf),
+                                   None, None, None, None, 0):
+        return ""
+    return buf.value
 
 
 _LIBRARY_VERSIONS: dict[str, tuple[int, ...]] = {
@@ -251,10 +368,16 @@ def _prepare_library_dir(name: str) -> None:
 def load_library(name: str, advice: str) -> ctypes.CDLL:
     """Load a shared library by its common name ("bluray", "dvdread"): the
     system's own lookup first, then the version suffixes Debian/Ubuntu ship.
-    On Windows our DLL folder is prepared first (_prepare_library_dir)."""
+    On Windows our DLL folder is prepared first (_prepare_library_dir) and the
+    bare names go first: Windows resolves them in that folder and System32, never
+    PATH, while find_library searches PATH and could hand back another
+    application's DLL (#224); it stays last, for DLLs only on PATH."""
     if WINDOWS:
         _prepare_library_dir(name)
-    for candidate in filter(None, [ctypes.util.find_library(name), *_names(name)]):
+        candidates = [*_names(name), ctypes.util.find_library(name)]
+    else:
+        candidates = [ctypes.util.find_library(name), *_names(name)]
+    for candidate in filter(None, candidates):
         try:
             return ctypes.CDLL(candidate)
         except OSError:
@@ -292,6 +415,17 @@ def default_program_log() -> Path:
         return Path.home() / "Library" / "Logs" / "spinema" / "spinema.log"
     state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
     return Path(state) / "spinema" / "spinema.log"
+
+
+def default_config_dir() -> Path:
+    """Where the user's settings go: spinema-tray's options file (#251)."""
+    if WINDOWS:
+        appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        return Path(appdata) / "spinema"
+    if MACOS:
+        return Path.home() / "Library" / "Application Support" / "spinema"
+    config = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(config) / "spinema"
 
 
 def default_mount_point() -> str:

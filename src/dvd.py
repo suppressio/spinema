@@ -30,7 +30,7 @@ from types import TracebackType
 from typing import BinaryIO, Protocol, Self
 
 from langs import lang as to_lang
-from osplatform import load_library
+from osplatform import load_library, volume_label
 
 SECTOR = 2048
 READ_ATTEMPTS = 4
@@ -216,6 +216,7 @@ class Dvd:
         # all of them at every open (each costs a seek on the disc; libdvdcss
         # keeps them cached in ~/.dvdcss anyway)
         os.environ.setdefault("DVDREAD_NOKEYS", "1")
+        self._path = path
         self._dvd: int | None = _dvdread().DVDOpen(path.encode())
         if not self._dvd:
             raise OSError(f"cannot open DVD: {path}")
@@ -225,7 +226,9 @@ class Dvd:
         buf = ctypes.create_string_buffer(33)
         with self._lock:
             ok = _dvdread().DVDUDFVolumeInfo(self._dvd, buf, 33, None, 0) == 0
-        return buf.value.decode("ascii", "replace").strip() if ok else ""
+        label = buf.value.decode("ascii", "replace").strip() if ok else ""
+        # #217: the OS label when libdvdread reads no UDF one (a drive letter on Windows)
+        return label or volume_label(self._path)
 
     def ifo(self, vts: int) -> bytes:
         with self._lock:

@@ -2,13 +2,14 @@
 
 # Le opzioni nel dettaglio
 
-> Riferimento, aggiornato: tutte le opzioni del programma, per la strada nativa e per Docker.
+> Riferimento, aggiornato: tutte le opzioni del programma, su Linux (pacchetto o script), con Docker e su Windows.
 
 Le impostazioni predefinite funzionano: questa pagina serve solo se vuoi cambiare cosa offre la cartella condivisa (lingue, sottotitoli, qualità) o come si comporta. Torna al [README](../README.it.md).
 
 **Dove si mettono le opzioni:**
-- strada nativa: sulla riga di comando, per esempio `spinema --audio-lang ita,eng --subs ita,eng /dev/sr0`;
-- Docker: nel file `.env` (vedi `.env.example`), poi `docker compose up -d`.
+- Linux, pacchetto o script: sulla riga di comando, per esempio `spinema --audio-lang ita,eng --subs ita,eng /dev/sr0`;
+- Docker: nel file `.env` (vedi `.env.example`), poi `docker compose up -d`;
+- Windows: sulla riga di comando di `spinema.cmd`, per esempio `"C:\Program Files\Spinema\spinema.cmd" --audio-lang ita,eng --subs ita,eng E:`. Le opzioni della riga di comando sono le stesse di Linux.
 
 | Opzione | `.env` (Docker) | Riga di comando (nativo) | Predefinito |
 |---|---|---|---|
@@ -24,6 +25,7 @@ Le impostazioni predefinite funzionano: questa pagina serve solo se vuoi cambiar
 | [Encoder video](#encoder-video) | `ENCODER` | `--encoder auto\|nvenc\|vaapi\|x264` | `auto` (NVENC, poi VAAPI, poi x264) |
 | [Condivisione via Samba, DLNA, o entrambe](#dlnaupnp-invece-di-samba) | `SHARE` | `--share samba\|dlna\|both` | `samba` |
 | [Porta DLNA/HTTP](#dlnaupnp-invece-di-samba) | `HTTP_PORT` | `--http-port` | `8201` |
+| [Accesso alla condivisione: ospite o password](#accesso-alla-condivisione-ospite-o-password) | `SMB_ACCESS`, `SMB_PASSWORD` | `install.sh --share-access`, `sudo spinema-share` | ospite |
 | [Titoli episodi online](#ricerca-online-degli-episodi) | `LOOKUP=on\|off` | `--lookup` | spento |
 | Punto di montaggio | — | `--mount` | `/srv/spinema/Disks`; Windows: `C:\Program Files\Spinema\share\Disks` |
 | [File di log del programma](#log) | — | `--log percorso` o `none` | `~/.local/state/spinema/spinema.log` |
@@ -98,6 +100,16 @@ spinema --share dlna --audio-lang ita,eng /dev/sr0
 - Docker, solo DLNA: `docker compose -f docker-compose.yml -f docker-compose.dlna.yml up -d --build` — niente Samba, niente FUSE, niente porta 445 (il lettore indicato da `DRIVE` in `.env` viene passato da solo, nessuna riga da decommentare); usa la rete dell'host, perché la scoperta SSDP è multicast (la porta si imposta con `HTTP_PORT` in `.env`). DLNA insieme a Samba: `docker compose -f docker-compose.yml -f docker-compose.both.yml up -d --build`, anche questo sulla rete dell'host, quindi Samba usa direttamente la porta 445 dell'host (`SMB_PORT` non vale).
 - Installazione nativa: `scripts/install.sh --share dlna` salta del tutto Samba e i pacchetti FUSE di sistema, il mount FUSE e `smb.conf`. Il percorso Samba usa l'adapter vendored `mfusepy.py` con il runtime di sistema `fuse3`; `scripts/install.sh --share both` installa entrambi i percorsi. Rilanciarlo con `both` dopo un'installazione `dlna` aggiunge le parti Samba/FUSE che aveva saltato. `scripts/update.sh` mantiene il tipo scelto all'installazione.
 
+## Accesso alla condivisione: ospite o password
+
+La condivisione Samba `[Spinema]` è in sola lettura e si apre senza password (ospite), come si aspetta la maggior parte dei player. Per chiederne una, passala a **password**: il player entra allora come utente `spinema` con la password che scegli. La scelta è del sistema, non del programma: si cambia con i diritti di amministratore, in qualsiasi momento, senza reinstallare.
+
+- Installazione nativa o `.deb`: `sudo spinema-share password` chiede la password (rilancialo per cambiarla), `sudo spinema-share guest` torna indietro, `sudo spinema-share status` dice la modalità attuale. `scripts/install.sh --share-access password` lo fa già all'installazione; `update.sh` (che installa anche `spinema-share` su un'installazione precedente), un nuovo `.deb` e `dpkg-reconfigure` mantengono modalità e password.
+- Docker: `SMB_ACCESS=password` e `SMB_PASSWORD=...` in `.env` (chi può lanciare `docker inspect` può leggerla).
+- Il cambio chiude la condivisione: un player collegato, anche a metà film, deve riaprirla, con la nuova modalità.
+- La modalità password aggiunge un utente di sistema `spinema` senza shell di login e un utente Samba con lo stesso nome; la modalità ospite toglie l'utente Samba.
+- Windows: la scelta si fa nella pagina *Network share* dell'installer e cambia la condivisione di tutto il PC, non solo quella di Spinema; vedi [WINDOWS.it.md](WINDOWS.it.md).
+
 ## Lingue audio
 
 Per default vengono offerte tutte le lingue del disco, una traccia ciascuna (la migliore: DTS-HD MA, DTS, AC-3… prima della TrueHD). `--audio-lang ita,eng` limita la scelta e ne fissa l'ordine.
@@ -158,7 +170,7 @@ Compare anche quando apri un file e il suo inizio non è ancora pronto, quindi p
 - `--loader video.mp4`: un'animazione tua, qualsiasi video breve che si ripete senza scatti. In 16:9: nei film 3D compare in entrambi gli occhi. Affiancato (3840x1080): in 3D nei film 3D, il suo occhio sinistro in quelli 2D.
 - `--loader-3d video.mp4`: un altro video affiancato, solo per i film 3D.
 
-Le animazioni incluse (`loaders/retrowave.mp4`, 1 MB, affiancata; `loaders/simple.mp4`, 100 KB) sono fatte da zero in Blender: niente immagini o font di altri. Gli script che le generano sono in [bluray3d-xr-loaders](https://github.com/suppressio/bluray3d-xr-loaders).
+Le animazioni incluse (`loaders/retrowave.mp4`, 1 MB, affiancata; `loaders/simple.mp4`, 100 KB) sono fatte da zero in Blender: niente immagini o font di altri. Gli script che le generano sono in [spinema-assets](https://github.com/suppressio/spinema-assets).
 
 ## Encoder video
 
@@ -169,7 +181,7 @@ video encoder: vaapi (/dev/dri/renderD128)
 
 `--encoder nvenc|vaapi|x264` forza una scelta invece di farla in automatico. Il suo encode di prova viene comunque eseguito: se fallisce, il programma **si ferma all'avvio** con un messaggio chiaro, invece di ripiegare in silenzio su un encoder più lento.
 
-Docker: `ENCODER` in `.env`, più il file compose aggiuntivo giusto per raggiungere la GPU — `docker-compose.nvidia.yml` per NVENC, `docker-compose.vaapi.yml` per VAAPI (vedi il [README](../README.it.md#docker)).
+Docker: `ENCODER` in `.env`, più il file compose aggiuntivo giusto per raggiungere la GPU — `docker-compose.nvidia.yml` per NVENC, `docker-compose.vaapi.yml` per VAAPI (vedi [INSTALLATION.it.md](INSTALLATION.it.md#docker)).
 
 ## Log
 

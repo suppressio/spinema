@@ -28,14 +28,17 @@ import importlib
 import logging
 import logging.handlers
 import os
+import re
 import shutil
 import signal
 import stat
 import subprocess
+import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import TextIO, override
 
 import osplatform
 from dlna import Dlna
@@ -44,6 +47,7 @@ from library import HEAVY_DIR, LIGHT_DIR, MULTI_AUDIO_DIR, Library, Shelf
 from osplatform import DriveStatus, default_program_log, default_temp_dir, drive_status, list_drives
 from pipeline import ENCODERS, pick_encoder
 from sources import Source, UnsupportedDiscError, discover, dump_structure, open_disc
+from status import FILE_NAME, HEARTBEAT, STOP_ON_EOF, DriveReport, StatusFile
 from tree import FileEntry, Tree
 
 log = logging.getLogger("bd3d_fs")
@@ -103,6 +107,7 @@ def log_to_file(path: str) -> None:
         return
     handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%Y-%m-%d %H:%M:%S"))
     logging.getLogger().addHandler(handler)
+    quiet_console()                  # the whole log is in this file now
 
 
 GONE_AFTER = 2                       # "no disc" answers in a row before we believe it
@@ -114,13 +119,31 @@ WORKERS_JOIN = 10                    # seconds to wait at exit for a drive still
 library_changing = threading.Lock()
 
 
+def status_file_path() -> Path:
+    """The status file the tray reads (#250): next to the program's default log,
+    wherever --log points, so the tray always finds it."""
+    return default_program_log().parent / FILE_NAME
+
+
+def ready_report(found: list[Source]) -> DriveReport:
+    """The status file's view of an opened disc (#250): its facts are the same on
+    every source of it."""
+    if not found:
+        return DriveReport("ready")
+    first = found[0]
+    return DriveReport("ready", title=first.disc_name or first.name,
+                       content_hash=first.content_hash, lookup=first.lookup_outcome)
+
+
 def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
-                lookup_enabled: bool, stop: threading.Event) -> None:
-    """A movie appears when a disc is inserted and disappears when it is ejected."""
+                lookup_enabled: bool, status_file: StatusFile, stop: threading.Event) -> None:
+    """A movie appears when a disc is inserted and disappears when it is ejected;
+    the status file (#250) follows along."""
     entries: list[FileEntry] = []
     state = "empty"                  # empty -> loaded / failed -> (eject) -> empty
     gone = attempts = 0
     retry_at = 0.0
+    status_file.report(device, DriveReport("empty"))
     while not stop.is_set():
         status = drive_status(device)
         gone = gone + 1 if status == DriveStatus.EMPTY else 0
@@ -130,6 +153,7 @@ def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
             attempts += 1
             log.info("%s: %s", device, "disc inserted, opening it" if state == "empty"
                      else f"opening it again (attempt {attempts} of {OPEN_ATTEMPTS})")
+            status_file.report(device, DriveReport("scanning"))
             try:
                 found = open_disc(device, audio_langs, lookup_enabled=lookup_enabled)
                 with library_changing:
@@ -142,7 +166,8 @@ def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
             # program; a few more attempts, then it waits for the disc to be ejected
             except Exception as e:  # noqa: BLE001
                 # pathless (AACS) and path-bearing ("no title found", CSS) errors alike
-                log.info("%s: %s", device, str(e).removeprefix(f"{device}: "))
+                reason = str(e).removeprefix(f"{device}: ")
+                log.info("%s: %s", device, reason)
                 if isinstance(e, UnsupportedDiscError):
                     # a definitive rejection (e.g. BD+ this program cannot decrypt), not a
                     # slow or flaky drive: retrying would only repeat the same rejection
@@ -150,6 +175,11 @@ def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
                 state, retry_at = "failed", time.monotonic() + RETRY_AFTER
                 if attempts >= OPEN_ATTEMPTS:
                     log.info("%s: giving up: eject and reinsert the disc to try again", device)
+                status_file.report(device, DriveReport("error", message=reason,
+                                                       retrying=attempts < OPEN_ATTEMPTS))
+            else:
+                # outside the try: a problem reporting is not a disc that failed to open
+                status_file.report(device, ready_report(found))
         elif gone >= GONE_AFTER and state != "empty":
             log.info("%s: disc ejected", device)
             with library_changing:
@@ -157,9 +187,17 @@ def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
                     return
                 library.remove(entries)
             entries, state, attempts = [], "empty", 0
+            status_file.report(device, DriveReport("empty"))
         elif status == DriveStatus.UNKNOWN:
             log.debug("%s: drive status %s, ignored", device, status)
         stop.wait(3)
+
+
+def status_heartbeat(status_file: StatusFile, stop: threading.Event) -> None:
+    """Rewrites the status file now and then (#250): a file that stops changing
+    tells the tray the program is gone, even after a crash."""
+    while not stop.wait(HEARTBEAT):
+        status_file.heartbeat()
 
 
 def idle_watchdog(tree: Tree, stop: threading.Event) -> None:
@@ -182,9 +220,35 @@ def terminate_on_signal(stop: threading.Event, use_fuse: bool) -> None:
     signal.signal(signal.SIGTERM, handler)
 
 
+def stop_on_end_of_input(stream: TextIO, stop: threading.Event) -> None:
+    """Stop when the standard input ends: the tray closes its pipe to stop this
+    program (or it ended itself), the same clean stop as Ctrl+C. One way on Linux
+    and Windows, where a program without a console cannot send Ctrl+C."""
+    for _line in stream:
+        pass
+    log.info("stopping: asked by the tray")
+    stop.set()
+
+
+def watch_end_of_input(stop: threading.Event, environ: Mapping[str, str] | None = None,
+                       stream: TextIO | None = None,
+                       stdin: TextIO | None = sys.stdin) -> bool:
+    """Start stop_on_end_of_input() when the tray asked for it (STOP_ON_EOF): in
+    a terminal nobody closes stdin. pythonw has no stdin (None): nothing to watch."""
+    source = stream or stdin
+    if (os.environ if environ is None else environ).get(STOP_ON_EOF) != "1" or source is None:
+        return False
+    threading.Thread(target=stop_on_end_of_input, args=(source, stop),
+                     daemon=True, name="tray stop").start()
+    return True
+
+
 def run(tree: Tree, library: Library, drives: list[str], audio_langs: list[str] | None,
         use_fuse: bool, lookup_enabled: bool) -> None:
     stop = threading.Event()
+    # the tray's view of this run (#250): written from now on, marked stopped on the
+    # way out, however run() ends
+    status = StatusFile(status_file_path())
     failed: list[Exception] = []
 
     def worker(target: Callable[..., None], *args: object) -> None:
@@ -197,10 +261,14 @@ def run(tree: Tree, library: Library, drives: list[str], audio_langs: list[str] 
             stop.set()
 
     terminate_on_signal(stop, use_fuse)
+    watch_end_of_input(stop)
     threads = [threading.Thread(target=worker, args=(idle_watchdog, tree), daemon=True,
-                                name="idle watchdog")]
+                                name="idle watchdog"),
+               threading.Thread(target=worker, args=(status_heartbeat, status), daemon=True,
+                                name="status heartbeat")]
     threads += [threading.Thread(target=worker,
-                                 args=(watch_drive, device, library, audio_langs, lookup_enabled),
+                                 args=(watch_drive, device, library, audio_langs, lookup_enabled,
+                                       status),
                                  daemon=True, name=device)
                 for device in drives]
     for t in threads:
@@ -223,6 +291,7 @@ def run(tree: Tree, library: Library, drives: list[str], audio_langs: list[str] 
             t.join(WORKERS_JOIN)
             if t.is_alive():
                 log.info("%s: still busy, not waited for", t.name)
+        status.stopped()             # a watcher still busy reports nothing after this
     if failed:
         raise failed[0]
 
@@ -261,9 +330,40 @@ def tcp_port(value: str) -> int:
     return port
 
 
+class OptionsFileParser(argparse.ArgumentParser):
+    """@FILE (#251): one option per line, as `--audio-lang=ita,eng` or
+    `--audio-lang ita,eng`; blank lines and lines starting with # are skipped
+    (argparse would pass them on)."""
+
+    @override
+    def convert_arg_line_to_args(self, arg_line: str) -> list[str]:
+        line = arg_line.strip()
+        if not line or line.startswith("#"):
+            return []
+        if not line.startswith("--"):
+            return [line]
+        line = re.sub(r"\s+#.*$", "", line)    # a comment after an option
+        # an option and its value split at the first space, the value kept whole
+        return [line] if "=" in line.split(None, 1)[0] else line.split(None, 1)
+
+
+def quiet_console(environ: Mapping[str, str] | None = None) -> None:
+    """Under the tray (STOP_ON_EOF) the console is a file it never rotates: only
+    warnings and errors there, once the whole log goes to the rotated log file
+    (log_to_file calls it then; with --log none the console keeps everything)."""
+    if (os.environ if environ is None else environ).get(STOP_ON_EOF) != "1":
+        return
+    for handler in logging.getLogger().handlers:
+        if isinstance(handler, logging.StreamHandler) \
+                and not isinstance(handler, logging.FileHandler):
+            handler.setLevel(logging.WARNING)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="Expose Blu-rays (3D as Full-SBS) as virtual .ts files on a share.")
+    parser = OptionsFileParser(
+        description="Expose Blu-rays (3D as Full-SBS) as virtual .ts files on a share. "
+                    "@FILE reads more options from FILE, one per line (# for comments).",
+        fromfile_prefix_chars="@")
     parser.add_argument("sources", nargs="*",
                         help="Blu-ray drives (/dev/sr0: the movie appears when a disc is "
                              "inserted), ISO files, BDMV folders, 3D MKV rips, or folders "
