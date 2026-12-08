@@ -72,8 +72,10 @@ class Tray:
             program=spinema_command(),
             errors=osplatform.default_program_log().parent / "spinema-console.log",
             popen=subprocess.Popen, status=self.read)
-        self.window = LogWindow(osplatform.default_program_log(),
-                                f"Spinema - {self.t['log_title']}", popen=subprocess.Popen)
+        self.window = LogWindow(
+            osplatform.default_program_log(), f"Spinema - {self.t['log_title']}",
+            errors=osplatform.default_program_log().parent / "log-window.log",
+            popen=subprocess.Popen)
         self.status = self.read()
         self.owned = False
         self.shown = False
@@ -157,7 +159,7 @@ class Tray:
     def quit(self) -> None:
         def run() -> None:
             self.done.set()
-            self.window.close()
+            self.window.shut()
             self.controller.stop()
             self.icon.stop()
         threading.Thread(target=run, daemon=True).start()

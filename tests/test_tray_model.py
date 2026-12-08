@@ -445,6 +445,7 @@ def _window(tmp_path: Path, started: list[FakeProcess]) -> tray_model.LogWindow:
         return process
 
     return tray_model.LogWindow(tmp_path / "spinema.log", "Spinema - output",
+                                errors=tmp_path / "log-window.log",
                                 popen=popen)  # pyright: ignore[reportArgumentType]
 
 
@@ -462,7 +463,7 @@ def test_log_window_shown_again_comes_to_the_front(tmp_path: Path) -> None:
     window = _window(tmp_path, started)
     window.show()
     window.show()
-    assert started[0].terminated
+    assert started[0].poll() is not None             # the first one is gone
     assert len(started) == 2
 
 
@@ -486,10 +487,44 @@ def test_log_window_visible(tmp_path: Path) -> None:
     assert not window.visible
 
 
+def test_log_window_ends_with_its_pipe(tmp_path: Path) -> None:
+    """Closed by closing its standard input, as Spinema is: if the tray dies,
+    the pipe closes and the window goes with it."""
+    started: list[FakeProcess] = []
+    window = _window(tmp_path, started)
+    window.show()
+    assert started[0].kwargs["stdin"] == subprocess.PIPE
+    window.close()
+    assert isinstance(started[0].stdin, FakeStdin)
+    assert started[0].stdin.closed
+    assert started[0].ends == []                   # it left by itself
+
+
+def test_log_window_errors_go_to_a_file(tmp_path: Path) -> None:
+    """A window that cannot start (no tkinter) says why somewhere: a tray
+    started from the menu has no console."""
+    started: list[FakeProcess] = []
+    window = _window(tmp_path, started)
+    window.show()
+    assert started[0].kwargs["stderr"].name == str(tmp_path / "log-window.log")
+    window.close()
+    assert started[0].kwargs["stderr"].closed
+
+
+def test_log_window_not_shown_after_quit(tmp_path: Path) -> None:
+    """A Show racing the tray's Quit must not leave a window behind."""
+    started: list[FakeProcess] = []
+    window = _window(tmp_path, started)
+    window.shut()
+    window.show()
+    assert started == []
+
+
 def test_log_window_closed_with_the_tray(tmp_path: Path) -> None:
     started: list[FakeProcess] = []
     window = _window(tmp_path, started)
     window.close()                                  # none open: nothing to do
     window.show()
     window.close()
-    assert started[0].terminated
+    assert started[0].poll() is not None
+    assert not window.visible

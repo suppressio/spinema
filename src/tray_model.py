@@ -238,6 +238,19 @@ def spinema_command() -> list[str]:
     return [sys.executable, str(Path(__file__).with_name("bd3d_fs.py"))]
 
 
+def end_process(process: Process) -> bool:
+    """terminate, then kill, each with a timeout: Stop and Quit never hang on a
+    stuck process. False when it is still there."""
+    for end in (process.terminate, process.kill):
+        end()
+        try:
+            process.wait(END_TIMEOUT)            # reaped
+        except subprocess.TimeoutExpired:
+            continue
+        return True
+    return False
+
+
 class Controller:
     """Starts Spinema as a child (`spinema @<options file>`), stops and restarts it."""
 
@@ -292,7 +305,7 @@ class Controller:
                 try:
                     process.wait(timeout)
                 except subprocess.TimeoutExpired:
-                    if not self._end(process):
+                    if not end_process(process):
                         # stuck in the kernel (a drive read): still ours, so no
                         # second Spinema starts; owned turns False once it exits
                         log.warning("Spinema did not exit %ss after being killed",
@@ -300,19 +313,6 @@ class Controller:
                         return
             self._process = None
             self._close_errors()
-
-    @staticmethod
-    def _end(process: Process) -> bool:
-        """terminate, then kill, each with a timeout: Stop and Quit never hang on
-        a stuck Spinema. False when it is still there."""
-        for end in (process.terminate, process.kill):
-            end()
-            try:
-                process.wait(END_TIMEOUT)        # reaped
-            except subprocess.TimeoutExpired:
-                continue
-            return True
-        return False
 
     def _close_errors(self) -> None:
         if self._errors is not None:
@@ -331,13 +331,19 @@ class Controller:
 
 class LogWindow:
     """The "Show output" window (log_window.py, #252), a process of its own:
-    tkinter and pystray each want their process's main thread."""
+    tkinter and pystray each want their process's main thread. Like Spinema it
+    ends when its standard input closes, so it goes with a tray that dies."""
 
-    def __init__(self, log: Path, title: str, popen: Callable[..., Process]) -> None:
+    def __init__(self, log: Path, title: str, errors: Path,
+                 popen: Callable[..., Process]) -> None:
         self._command = [sys.executable, str(Path(__file__).with_name("log_window.py")),
                          str(log), title]
+        self.errors = errors
         self._popen = popen
         self._process: Process | None = None
+        self._errors: Any = None
+        self._shut = False
+        self._lock = threading.Lock()    # Show (pystray's thread) and Quit (its own)
 
     @property
     def visible(self) -> bool:
@@ -348,21 +354,37 @@ class LogWindow:
     def show(self) -> None:
         """Opens it; one already open is replaced, so it comes to the front (a
         window of another process cannot be raised the same way everywhere)."""
-        self.close()
-        flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-        # stderr the tray's own: a window that cannot start (no tkinter) says why
-        self._process = self._popen(self._command, stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.DEVNULL, creationflags=flags)
+        with self._lock:
+            if self._shut:
+                return
+            self._close()
+            self.errors.parent.mkdir(parents=True, exist_ok=True)
+            # a window that cannot start (no tkinter) says why here
+            self._errors = self.errors.open("w", encoding="utf-8")
+            flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+            self._process = self._popen(self._command, stdin=subprocess.PIPE,
+                                        stdout=subprocess.DEVNULL, stderr=self._errors,
+                                        creationflags=flags)
 
     def close(self) -> None:
+        with self._lock:
+            self._close()
+
+    def shut(self) -> None:
+        """Closes it for good: the tray is quitting."""
+        with self._lock:
+            self._shut = True
+            self._close()
+
+    def _close(self) -> None:
         process, self._process = self._process, None
         if process is not None and process.poll() is None:
-            process.terminate()
+            if process.stdin is not None:
+                process.stdin.close()        # it leaves by itself
             try:
                 process.wait(END_TIMEOUT)
             except subprocess.TimeoutExpired:
-                process.kill()
-                try:
-                    process.wait(END_TIMEOUT)    # reaped
-                except subprocess.TimeoutExpired:
-                    log.warning("the log window did not exit after being killed")
+                end_process(process)
+        if self._errors is not None:
+            self._errors.close()
+            self._errors = None

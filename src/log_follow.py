@@ -54,12 +54,11 @@ class LogFollower:
         if current is None:
             return ""
         file_id, size = current
-        out = b""
         if not self._started:
             self._started = True
             self._id = file_id
-            out = self._tail(size)
-            return out.decode("utf-8", errors="replace")
+            return self._text(self._tail(size))
+        out = b""
         if file_id != self._id:
             # rotated: the rest of the file we were reading is now spinema.log.1
             rotated = self.path.with_name(self.path.name + ".1")
@@ -70,7 +69,12 @@ class LogFollower:
         elif size < self._offset:                    # truncated
             self._offset = 0
         data, self._offset = self._read_from(self.path, self._offset)
-        return (out + data).decode("utf-8", errors="replace")
+        return self._text(out + data)
+
+    @staticmethod
+    def _text(data: bytes) -> str:
+        """Windows writes the log in text mode: CR LF line ends become LF."""
+        return data.decode("utf-8", errors="replace").replace("\r\n", "\n")
 
 
 __all__ = ["TAIL_BYTES", "LogFollower"]

@@ -9,6 +9,7 @@ one. Closing the window ends this process only; the tray opens a new one.
     python log_window.py <log file> [title]
 """
 import sys
+import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import scrolledtext
@@ -36,8 +37,23 @@ def main(argv: list[str]) -> None:
     text.configure(state="disabled")
 
     first = [True]
+    # the tray closes our standard input to close us, or by dying
+    tray_gone = threading.Event()
+
+    def watch_stdin() -> None:
+        stream = sys.stdin
+        if stream is None:                   # pythonw by hand: nothing to watch
+            return
+        for _line in stream:
+            pass
+        tray_gone.set()
+
+    threading.Thread(target=watch_stdin, daemon=True).start()
 
     def poll() -> None:
+        if tray_gone.is_set():               # tkinter only on its own thread
+            root.destroy()
+            return
         new = follower.read()
         if new:
             view: tuple[float, float] = text.yview()  # pyright: ignore[reportUnknownMemberType]

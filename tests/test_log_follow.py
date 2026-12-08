@@ -117,6 +117,15 @@ def test_rotated_twice_reads_the_new_file(tmp_path: Path) -> None:
     follower = LogFollower(log)
     follower.read()
     _rotate(log)
+    log.write_text("bb\nXX\n", encoding="utf-8")     # the next .1, never read
     _rotate(log)
     log.write_text("z\n", encoding="utf-8")
     assert follower.read() == "z\n"
+
+
+def test_windows_line_ends(tmp_path: Path) -> None:
+    """The log written on Windows (text mode) ends its lines with CR LF: shown
+    as plain line ends, not with a stray character."""
+    log = tmp_path / "spinema.log"
+    log.write_bytes(b"one\r\ntwo\r\n")
+    assert LogFollower(log).read() == "one\ntwo\n"
