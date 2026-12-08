@@ -9,16 +9,20 @@
 #   both: installs everything.
 #   --share-access: how the Samba share is opened (default: as it is, else guest);
 #     password asks it once; change it later with  sudo spinema-share password
+#   --tray: also the Python modules of the tray icon (spinema-tray); its files
+#     (command, icon, launcher) are always installed
 #
 # What it changes on the system (undo with scripts/uninstall.sh):
 #   - apt packages: ffmpeg python3 libbluray libaacs libbdplus libdvdread
-#                   (+ build tools for edge264), and with --share samba/both:
-#                   fuse3 samba
-#   - /opt/spinema                edge264 decoder + the program
+#                   (+ build tools for edge264), with --share samba/both:
+#                   fuse3 samba, with --tray: python3-pystray python3-pil python3-tk
+#   - /opt/spinema                edge264 decoder + the program (+ icons/)
 #   - /usr/local/bin/spinema      command to start it
+#   - /usr/local/bin/spinema-tray command to start the tray icon
 #   - /usr/local/sbin/spinema-share  switches the share between guest and password
 #                                 (--share samba/both); password mode adds the
 #                                 system user and Samba user spinema
+#   - /usr/local/share/applications/spinema-tray.desktop  the tray's menu entry
 #   - /srv/spinema                plain folder; spinema creates and mounts Disks
 #                                 inside it itself (--share samba/both)
 #   - /etc/fuse.conf              enables user_allow_other (--share samba/both)
@@ -37,9 +41,11 @@ ME=$(id -un)
 
 SHARE=samba
 ACCESS=
-USAGE="Usage: $0 [--share samba|dlna|both] [--share-access guest|password]"
+TRAY=
+USAGE="Usage: $0 [--share samba|dlna|both] [--share-access guest|password] [--tray]"
 while [ $# -gt 0 ]; do
     case "$1" in
+        --tray) TRAY=1; shift ;;
         --share) [ $# -ge 2 ] || { echo "$USAGE"; exit 1; }
                  SHARE="$2"; shift 2 ;;
         --share=*) SHARE="${1#--share=}"; shift ;;
@@ -121,6 +127,8 @@ libdvdread=libdvdread8
 apt-cache show libdvdread8t64 >/dev/null 2>&1 && libdvdread=libdvdread8t64
 packages=(ffmpeg python3 "$libbluray" libaacs0 libbdplus0 "$libdvdread" git build-essential ca-certificates)
 case "$SHARE" in samba|both) packages+=(fuse3 samba) ;; esac
+# the tray's modules, asked for only: a headless install pulls no desktop library
+packages+=(${TRAY:+python3-pystray python3-pil python3-tk})
 sudo apt-get install -y --no-install-recommends "${packages[@]}"
 
 step "2/5 edge264-mvc decoder (MVC 3D)"
@@ -148,6 +156,12 @@ step "3/5 Program"
 sudo install -d "$PREFIX/app"
 sudo install -m 644 "$REPO_DIR"/src/*.py "$PREFIX/app/"
 sudo install -D -m 644 -t "$PREFIX/loaders" "$REPO_DIR"/loaders/*.mp4
+# the tray (#265): its icon next to the loaders (src/tray_icon.py), the command,
+# the menu's launcher (also what a user copies into ~/.config/autostart)
+sudo install -D -m 644 -t "$PREFIX/icons" "$REPO_DIR"/icons/spinema.png
+sudo install -m 755 "$REPO_DIR/scripts/spinema-tray" /usr/local/bin/spinema-tray
+sudo install -D -m 644 "$REPO_DIR/scripts/spinema-tray.desktop" \
+    /usr/local/share/applications/spinema-tray.desktop
 # the release (git tag) installed, e.g. v1.0.0; shown by spinema --version
 version=$(git -C "$REPO_DIR" describe --tags --always 2>/dev/null || echo unknown)
 echo "$version" | sudo tee "$PREFIX/app/version" >/dev/null
@@ -258,3 +272,8 @@ case "$SHARE" in
         printf 'Then on the glasses open the network share \\\\%s\\Spinema\\Disks, or look for "spinema" among the DLNA/media servers it finds\n' "$(hostname -I | awk '{print $1}')" ;;
 esac
 echo "Stop it with Ctrl+C."
+if [ -z "$TRAY" ]; then
+    printf '\nThe tray icon (spinema-tray, in the application menu) needs:  sudo apt install python3-pystray python3-pil python3-tk\n'
+else
+    printf '\nThe tray icon is in the application menu as "Spinema tray" (command: spinema-tray).\n'
+fi

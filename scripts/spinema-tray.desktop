@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Spinema tray
+Comment=Start and stop Spinema, eject the disc, see its log
+GenericName=Blu-ray and DVD tray icon
+Exec=spinema-tray
+Icon=/opt/spinema/icons/spinema.png
+Terminal=false
+Categories=AudioVideo;Video;

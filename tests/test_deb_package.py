@@ -42,8 +42,24 @@ def test_former_fuse_packages_are_gone() -> None:
 
 def test_fuse_and_samba_stay_optional() -> None:
     # --share dlna needs neither: a --no-install-recommends install stays usable
-    assert _control_field("Recommends") == ["fuse3", "samba"]
+    assert _control_field("Recommends")[:2] == ["fuse3", "samba"]
     assert not [p for p in _control_field("Depends") if "fuse" in p or "samba" in p]
+
+
+def test_tray_is_shipped_but_its_modules_stay_optional() -> None:
+    """#265: the tray's files are always there; pystray, Pillow and tkinter are
+    Recommends, so a headless --no-install-recommends install pulls no desktop
+    library."""
+    assert _control_field("Recommends")[2:] == ["python3-pystray", "python3-pil", "python3-tk"]
+    assert not [p for p in _control_field("Depends") if "python3-" in p]
+    script = (ROOT / "scripts/build-deb.sh").read_text(encoding="utf-8")
+    for target in ("/opt/spinema/icons", "/usr/bin/spinema-tray",
+                   "/usr/share/applications/spinema-tray.desktop"):
+        assert target in script, target
+    desktop = (ROOT / "scripts/spinema-tray.desktop").read_text(encoding="utf-8").splitlines()
+    # autostart is opt-in: the user copies this launcher into ~/.config/autostart
+    assert "Exec=spinema-tray" in desktop
+    assert "Icon=/opt/spinema/icons/spinema.png" in desktop
 
 
 def test_src_imports_only_stdlib_and_own_modules() -> None:

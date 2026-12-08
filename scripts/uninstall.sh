@@ -31,7 +31,8 @@ if ! dpkg -s spinema >/dev/null 2>&1; then
     fi
     if getent passwd spinema >/dev/null; then sudo userdel spinema; fi
 fi
-remove=(/usr/local/bin/spinema /usr/local/bin/bluray3d-xr /usr/local/sbin/spinema-share)
+remove=(/usr/local/bin/spinema /usr/local/bin/bluray3d-xr /usr/local/sbin/spinema-share
+         /usr/local/bin/spinema-tray /usr/local/share/applications/spinema-tray.desktop)
 for name in spinema bluray3d-xr; do
     if owner=$(dpkg -S "/opt/$name" 2>/dev/null | cut -d: -f1); then
         echo "/opt/$name belongs to the $owner package: remove it with  sudo apt remove $owner"
