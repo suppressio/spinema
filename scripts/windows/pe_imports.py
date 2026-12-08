@@ -35,7 +35,7 @@ WINDOWS_DLLS = frozenset({
     "powrprof.dll", "psapi.dll", "rpcrt4.dll", "secur32.dll", "setupapi.dll",
     "shell32.dll", "shlwapi.dll", "ucrtbase.dll", "user32.dll",
     "userenv.dll", "uxtheme.dll", "version.dll", "winmm.dll", "ws2_32.dll",
-    "wsock32.dll",
+    "wsock32.dll", "winspool.drv",     # printing: Tk (python.org's tcl9tk90.dll) imports it
 })
 
 

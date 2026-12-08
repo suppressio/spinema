@@ -13,7 +13,8 @@ DECRYPTION_PAGE = NSI[NSI.index("Function DecryptionPageCreate") : NSI.index('Se
 FIREWALL_SECTION = NSI[
     NSI.index('Section "Firewall" SecFirewall') : NSI.index('Section "Uninstall"')
 ]
-DEFINES = ("STAGE_DIR", "LAUNCHER", "SHARE_SCRIPT", "GET_DVDCSS_SCRIPT", "LICENSE_FILE",
+DEFINES = ("STAGE_DIR", "LAUNCHER", "SHARE_SCRIPT", "GET_DVDCSS_SCRIPT",
+           "LICENSE_FILE",
            "WINFSP_MSI", "VERSION", "OUT_FILE")
 
 
@@ -100,10 +101,9 @@ def test_decryption_page_points_to_the_downloader() -> None:
     assert "not included" in DECRYPTION_PAGE and "MSYS2" in DECRYPTION_PAGE
 
 
-def test_no_autostart() -> None:
-    """Same choice as scripts/install.sh: no Run key, no Startup shortcut."""
+def test_no_run_key() -> None:
+    """At logon only through the Startup shortcut the user opts into (below)."""
     assert "CurrentVersion\\Run" not in NSI
-    assert "SMSTARTUP" not in NSI
 
 
 PAGE = NSI[NSI.index("Function ShareModePageCreate") : NSI.index("Function ShareModePageLeave")]
@@ -299,3 +299,47 @@ def test_the_choice_is_restored_only_once_made() -> None:
     assert "StrCpy $ShareChosen 1" in leave
     assert "${If} $ShareChosen == 1" in PAGE
     assert "StrCpy $ShareChosen" not in PAGE
+
+
+# ---- the tray (#266) ----
+
+def test_the_installer_ships_the_icon_and_a_tray_shortcut() -> None:
+    assert 'File /r "${STAGE_DIR}\\icons"' in MAIN_SECTION
+    # pythonw: no console window behind the tray
+    start = NSI.index("!macro TrayShortcut")
+    macro = NSI[start : NSI.index("!macroend", start)]
+    # target, parameters, then the icon file: an icon given inside the parameters
+    # would be one more argument of tray.py (seen on the VM), and no icon on the .lnk
+    assert '"$INSTDIR\\python\\pythonw.exe"' in macro
+    # the parameters, then the icon file as the argument after them
+    last = macro.rstrip().splitlines()[-1].strip()
+    # NSIS's quotes are those of its source: '...' around the parameters, "..." inside
+    expected = chr(39) + '"$INSTDIR\\src\\tray.py"' + chr(39) + ' "$INSTDIR\\icons\\spinema.ico"'
+    assert last == expected
+
+
+def test_start_at_logon_is_the_users_choice() -> None:
+    """Opt-in, like Linux's ~/.config/autostart: a box on a page of the installer,
+    cleared by default (what a silent install gets: no Startup shortcut, no Run key)."""
+    assert "CurrentVersion\\Run" not in NSI
+    page = NSI[NSI.index("Function TrayPageCreate") : NSI.index("Function TrayPageLeave")]
+    assert "NSD_CreateCheckbox" in page and "logon" in page
+    # cleared from the start (.onInit), and so it stays in a silent install
+    on_init = NSI[NSI.index("Function .onInit") : NSI.index("Function ShareModeUpdateEnabled")]
+    assert "StrCpy $TrayAtLogon 0" in on_init
+    assert "Page custom TrayPageCreate TrayPageLeave" in NSI
+    # per machine: the Startup folder of every user
+    startup = [line for line in NSI.splitlines() if "SMSTARTUP" in line]
+    # one line created by the installer, one deleted by the uninstaller
+    assert len(startup) == 2
+    assert '!insertmacro TrayShortcut "$SMSTARTUP\\Spinema tray.lnk"' in startup[0]
+    assert '!insertmacro TrayShortcut "$SMPROGRAMS\\Spinema\\Spinema tray.lnk"' in MAIN_SECTION
+    assert startup[1].strip().startswith("Delete") and startup[1] in UNINSTALL_SECTION
+    # only when the box was ticked
+    before = NSI.index("${If} $TrayAtLogon == 1")
+    assert before < NSI.index('!insertmacro TrayShortcut "$SMSTARTUP')
+
+
+def test_uninstaller_removes_the_icon_folder() -> None:
+    assert 'RMDir /r "$INSTDIR\\icons"' in UNINSTALL_SECTION
+    assert 'RMDir /r "$INSTDIR\\tcl"' in UNINSTALL_SECTION

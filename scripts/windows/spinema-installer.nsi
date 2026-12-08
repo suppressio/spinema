@@ -4,7 +4,7 @@
 ; (scripts/build-windows-files.sh's tree). Per machine, as admin.
 ;
 ; What it installs, in C:\Program Files\Spinema:
-;   python\, src\, loaders\, dll\, bin\, licenses\   scripts/build-windows-files.sh's tree
+;   python\, src\, loaders\, icons\, tcl\, dll\, bin\, licenses\   scripts/build-windows-files.sh's tree
 ;   spinema.cmd                                      launcher (bin\ first on PATH)
 ;   tools\spinema-share.ps1                          share tool (#234, #236)
 ;   tools\get-libdvdcss.py                           libdvdcss, on the user's request only (#232)
@@ -14,7 +14,10 @@
 ; WinFsp: HKLM\SOFTWARE\WinFsp\InstallDir); the SMB share (its own page: keep the PC's
 ; sharing as it is, or switch the whole PC to guest or password); two inbound firewall rules for the DLNA server, bound to
 ; python.exe (TCP 8201 and UDP 1900, private profile), so that a cancelled prompt cannot leave a Block rule (docs/RESEARCH.md,
-; "Windows port" section); a Start menu folder, no autostart (same choice as Linux).
+; "Windows port" section); a Start menu folder. The tray (#266): a "Spinema tray"
+; shortcut (pythonw, no console, with icons\spinema.ico), and "start at logon" only
+; when chosen on its page (a shortcut in the Startup folder of every user, as the
+; install is per machine): opt-in, same choice as Linux.
 ; libdvdcss is not shipped, like the Debian package: the Start menu's "Spinema - get
 ; libdvdcss" and a box on the finish page run tools\get-libdvdcss.py, which downloads
 ; it from MSYS2 when the user says so.
@@ -66,11 +69,14 @@ Var hRadioGuest
 Var hRadioPassword
 Var hPw1
 Var hPw2
+Var TrayAtLogon
+Var hTrayLogon
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "${LICENSE_FILE}"
 !insertmacro MUI_PAGE_DIRECTORY
 Page custom ShareModePageCreate ShareModePageLeave
+Page custom TrayPageCreate TrayPageLeave
 !insertmacro MUI_PAGE_INSTFILES
 Page custom DecryptionPageCreate
 
@@ -96,6 +102,8 @@ Function .onInit
   InitPluginsDir
   ; the least change, and what a silent install does: no setting of the PC changes
   StrCpy $ShareMode "follow"
+  ; the tray at logon is not chosen until the user ticks its box
+  StrCpy $TrayAtLogon 0                   ; 1 once the box is ticked (a checkbox state: 0 or 1)
 FunctionEnd
 
 Function ShareModeUpdateEnabled
@@ -234,6 +242,24 @@ Function ShareModePageLeave
   StrCpy $ShareChosen 1
 FunctionEnd
 
+; The tray at logon: the user's choice, cleared (a silent install never runs the
+; page's functions: no shortcut in Startup, and no Run key in either case).
+Function TrayPageCreate
+  !insertmacro MUI_HEADER_TEXT "Tray icon" "Start and stop Spinema from the notification area."
+  nsDialogs::Create 1018
+  Pop $0
+  ${NSD_CreateLabel} 0 0u 100% 36u "The installer adds Spinema tray to the Start menu: an icon next to the clock that starts and stops Spinema, ejects the disc and shows its log. Spinema itself can always be started from the Spinema shortcut, with its console."
+  Pop $0
+  ${NSD_CreateCheckbox} 0 42u 100% 10u "Start the tray icon at logon (every user of this PC)"
+  Pop $hTrayLogon
+  ${NSD_SetState} $hTrayLogon $TrayAtLogon
+  nsDialogs::Show
+FunctionEnd
+
+Function TrayPageLeave
+  ${NSD_GetState} $hTrayLogon $TrayAtLogon
+FunctionEnd
+
 Function DecryptionPageCreate
   !insertmacro MUI_HEADER_TEXT "Decryption" "Spinema ships no keys and no libdvdcss."
   nsDialogs::Create 1018
@@ -267,6 +293,8 @@ Section "Spinema" SecMain
   File /r "${STAGE_DIR}\python"
   File /r "${STAGE_DIR}\src"
   File /r "${STAGE_DIR}\loaders"
+  File /r "${STAGE_DIR}\icons"
+  File /r "${STAGE_DIR}\tcl"
   File /r "${STAGE_DIR}\dll"
   File /r "${STAGE_DIR}\bin"
   File /r "${STAGE_DIR}\licenses"
@@ -279,7 +307,17 @@ Section "Spinema" SecMain
   CreateDirectory "$SMPROGRAMS\Spinema"
   CreateShortcut "$SMPROGRAMS\Spinema\Spinema.lnk" "$INSTDIR\spinema.cmd"
   ; -NoExit: status alone would flash and close; this leaves the window open on
-  ; the same (64-bit) PowerShell to run guest/password/remove by hand, as admin
+    ; The tray (#266): pythonw, so no console window; its icon, every size in the .ico
+  ; (CreateShortcut: target, parameters, then the icon file of its own)
+  !macro TrayShortcut shortcut
+    CreateShortcut "${shortcut}" "$INSTDIR\python\pythonw.exe" \
+      '"$INSTDIR\src\tray.py"' "$INSTDIR\icons\spinema.ico"
+  !macroend
+  !insertmacro TrayShortcut "$SMPROGRAMS\Spinema\Spinema tray.lnk"
+  ${If} $TrayAtLogon == 1
+    !insertmacro TrayShortcut "$SMSTARTUP\Spinema tray.lnk"
+  ${EndIf}
+  ; -NoExit: status alone would flash and close; this leaves the window open on
   CreateShortcut "$SMPROGRAMS\Spinema\Spinema - share.lnk" ${POWERSHELL} \
     '-NoProfile -NoExit -ExecutionPolicy Bypass -File "$INSTDIR\tools\spinema-share.ps1" status'
   !insertmacro SetRunAsAdminShortcut "$SMPROGRAMS\Spinema\Spinema - share.lnk"
@@ -418,6 +456,8 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\python"   ; with libdvdcss-2.dll, if the user got it
   RMDir /r "$INSTDIR\src"
   RMDir /r "$INSTDIR\loaders"
+  RMDir /r "$INSTDIR\icons"
+  RMDir /r "$INSTDIR\tcl"
   RMDir /r "$INSTDIR\dll"
   RMDir /r "$INSTDIR\bin"
   RMDir /r "$INSTDIR\licenses"   ; with libdvdcss's licence
@@ -428,5 +468,6 @@ Section "Uninstall"
   RMDir "$INSTDIR"
 
   RMDir /r "$SMPROGRAMS\Spinema"
+  Delete "$SMSTARTUP\Spinema tray.lnk"
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Spinema"
 SectionEnd
