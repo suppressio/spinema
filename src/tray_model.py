@@ -75,6 +75,14 @@ def language(locale_name: str | None) -> str:
     return "it" if locale_name and locale_name.lower().startswith("it") else "en"
 
 
+def bin_first_on_path() -> None:
+    """The installed bin folder (ffmpeg, edge264: looked up by name) goes
+    first on PATH, as the spinema commands do: the tray's shortcut runs tray.py directly."""
+    bin_dir = Path(__file__).resolve().parent.parent / "bin"
+    if bin_dir.is_dir():
+        os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+
+
 def texts(lang: str) -> dict[str, str]:
     return TEXTS.get(lang, TEXTS["en"])
 

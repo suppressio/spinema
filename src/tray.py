@@ -22,6 +22,7 @@ from tray_model import (
     Controller,
     LogWindow,
     Status,
+    bin_first_on_path,
     current_drive,
     eject_target,
     icon_state,
@@ -164,6 +165,7 @@ class Tray:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s",
                         datefmt="%H:%M:%S")
+    bin_first_on_path()
     Tray().run()
 
 
