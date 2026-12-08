@@ -349,7 +349,8 @@ class OptionsFileParser(argparse.ArgumentParser):
 
 def quiet_console(environ: Mapping[str, str] | None = None) -> None:
     """Under the tray (STOP_ON_EOF) the console is a file it never rotates: only
-    warnings and errors there; the whole log stays in the rotated log file."""
+    warnings and errors there, once the whole log goes to the rotated log file
+    (log_to_file calls it then; with --log none the console keeps everything)."""
     if (os.environ if environ is None else environ).get(STOP_ON_EOF) != "1":
         return
     for handler in logging.getLogger().handlers:

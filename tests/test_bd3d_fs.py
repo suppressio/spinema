@@ -908,14 +908,14 @@ def test_options_file_comment_after_an_option(tmp_path: Path) -> None:
     assert args.sources == ["x.mkv"]
 
 
-def test_console_quiet_under_the_tray(tmp_path: Path) -> None:
+def test_console_quiet_under_the_tray(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Under the tray the console goes to a file that is never rotated: only
     warnings there, the whole log stays in the rotated spinema.log."""
     root = logging.getLogger()
     console = logging.StreamHandler(io.StringIO())
     rotated = logging.handlers.RotatingFileHandler(tmp_path / "x.log")
-    root.addHandler(console)
-    root.addHandler(rotated)
+    # only these: pytest's own capture handlers must keep their level
+    monkeypatch.setattr(root, "handlers", [console, rotated])
     try:
         bd3d_fs.quiet_console({"SPINEMA_STOP_ON_EOF": "1"})
         assert console.level == logging.WARNING
@@ -924,8 +924,6 @@ def test_console_quiet_under_the_tray(tmp_path: Path) -> None:
         bd3d_fs.quiet_console({})
         assert console.level == logging.NOTSET
     finally:
-        root.removeHandler(console)
-        root.removeHandler(rotated)
         rotated.close()
 
 
