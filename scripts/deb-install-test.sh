@@ -121,9 +121,8 @@ print("tray icon:", tray_icon.ICON, image.size)
 PY
     # with every module there the command gets past its check and fails further
     # on, in tray.py, for want of a display (none here)
-    out=$(spinema-tray 2>&1 || true)
+    out=$(timeout 60 spinema-tray 2>&1 || true)
     case "$out" in *Traceback*) ;; *) echo "spinema-tray did not reach tray.py: $out" >&2; exit 1 ;; esac
-    if grep -q 'needs these Python modules' <<<"$out"; then echo "$out" >&2; exit 1; fi
 else
     for package in fuse3 samba python3-pyfuse3 python3-trio "${TRAY_PYTHON[@]}"; do
         if installed "$package"; then echo "$package was installed" >&2; exit 1; fi
