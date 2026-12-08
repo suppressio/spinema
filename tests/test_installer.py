@@ -86,7 +86,9 @@ def test_tray_command_names_the_missing_modules(tmp_path: Path) -> None:
     assert "python3-pystray python3-pil python3-tk" in result.stderr
     assert "pystray" in result.stderr and "tkinter" in result.stderr and "PIL" not in result.stderr
     # no terminal to read it from: a desktop notification (stderr is a pipe here)
-    assert "python3-pystray python3-pil python3-tk" in notified.read_text(encoding="utf-8")
+    notification = notified.read_text(encoding="utf-8")
+    assert "python3-pystray python3-pil python3-tk" in notification
+    assert "pystray" in notification and "tkinter" in notification
 
     # every module there: the tray runs with bin/ first, as the spinema command does
     stub.write_text('#!/bin/sh\ncase "$1" in -c) exit 0 ;; esac\necho "python3 $*"\n',

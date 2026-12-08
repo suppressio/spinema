@@ -19,7 +19,7 @@ if [ -n "$missing" ]; then
     echo "$hint" >&2
     # from the application menu (Terminal=false) nobody reads standard error
     if [ ! -t 2 ] && command -v notify-send >/dev/null; then
-        notify-send -u critical "Spinema tray" "Missing Python modules:$missing.$hint"
+        notify-send -u critical "Spinema tray" "Missing Python modules:$missing. $hint"
     fi
     exit 1
 fi
