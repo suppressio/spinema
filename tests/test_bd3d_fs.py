@@ -890,6 +890,22 @@ def test_options_from_a_file(tmp_path: Path) -> None:
     assert args.sources == ["x.mkv"]
 
 
+def test_options_file_option_and_value_on_one_line(tmp_path: Path) -> None:
+    """`--audio-lang ita,eng`, as typed on a command line, works too."""
+    options = tmp_path / "options.txt"
+    options.write_text("--audio-lang ita,eng\n--loader  simple\n", encoding="utf-8")
+    args = bd3d_fs.build_parser().parse_args([f"@{options}", "x.mkv"])
+    assert args.audio_lang == "ita,eng"
+    assert args.loader == "simple"
+
+
+def test_stop_on_end_of_input_without_stdin() -> None:
+    """pythonw has no standard input: nothing to watch, no crash."""
+    stop = threading.Event()
+    assert bd3d_fs.watch_end_of_input(stop, {"SPINEMA_STOP_ON_EOF": "1"},
+                                      stream=None, stdin=None) is False
+
+
 def test_stop_on_end_of_input_sets_stop() -> None:
     """The tray stops its Spinema by closing the pipe on its standard input: the
     same clean stop as Ctrl+C, on Linux and Windows alike (#251)."""

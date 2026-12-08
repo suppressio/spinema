@@ -229,12 +229,14 @@ def stop_on_end_of_input(stream: TextIO, stop: threading.Event) -> None:
 
 
 def watch_end_of_input(stop: threading.Event, environ: Mapping[str, str] | None = None,
-                       stream: TextIO | None = None) -> bool:
+                       stream: TextIO | None = None,
+                       stdin: TextIO | None = sys.stdin) -> bool:
     """Start stop_on_end_of_input() when the tray asked for it (STOP_ON_EOF): in
-    a terminal nobody closes stdin."""
-    if (os.environ if environ is None else environ).get(STOP_ON_EOF) != "1":
+    a terminal nobody closes stdin. pythonw has no stdin (None): nothing to watch."""
+    source = stream or stdin
+    if (os.environ if environ is None else environ).get(STOP_ON_EOF) != "1" or source is None:
         return False
-    threading.Thread(target=stop_on_end_of_input, args=(stream or sys.stdin, stop),
+    threading.Thread(target=stop_on_end_of_input, args=(source, stop),
                      daemon=True, name="tray stop").start()
     return True
 
@@ -327,13 +329,18 @@ def tcp_port(value: str) -> int:
 
 
 class OptionsFileParser(argparse.ArgumentParser):
-    """@FILE (#251): one option per line, as `--audio-lang=ita,eng`; blank lines
-    and lines starting with # are skipped (argparse would pass them on)."""
+    """@FILE (#251): one option per line, as `--audio-lang=ita,eng` or
+    `--audio-lang ita,eng`; blank lines and lines starting with # are skipped
+    (argparse would pass them on)."""
 
     @override
     def convert_arg_line_to_args(self, arg_line: str) -> list[str]:
         line = arg_line.strip()
-        return [] if not line or line.startswith("#") else [line]
+        if not line or line.startswith("#"):
+            return []
+        # an option and its value split at the first space, the value kept whole
+        return line.split(None, 1) if line.startswith("--") and "=" not in line.split(None, 1)[0] \
+            else [line]
 
 
 def build_parser() -> argparse.ArgumentParser:

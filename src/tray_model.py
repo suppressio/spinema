@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -33,7 +34,8 @@ OPTIONS_TEMPLATE = """\
 # Spinema options, one per line (spinema --help lists them all), for example:
 #   --audio-lang=ita,eng
 # Remove --lookup to stop asking TheDiscDB for names. Restart Spinema from the tray
-# to apply a change.
+# to apply a change. A line Spinema refuses keeps it from starting: the reason is
+# at the end of spinema-console.log, next to spinema.log.
 --lookup
 """
 
@@ -224,10 +226,14 @@ def spinema_command() -> list[str]:
 class Controller:
     """Starts Spinema as a child (`spinema @<options file>`), stops and restarts it."""
 
-    def __init__(self, options: Path, program: Sequence[str],
+    def __init__(self, options: Path, program: Sequence[str], errors: Path,
                  popen: Callable[..., Process], status: Callable[[], Status]) -> None:
         self.options = options
+        self.errors = errors
         self._program = list(program)
+        self._errors: Any = None
+        # Start and Stop run on threads of their own: one at a time
+        self._lock = threading.RLock()
         self._popen = popen
         self._status = status
         self._process: Process | None = None
@@ -243,27 +249,48 @@ class Controller:
             self.options.parent.mkdir(parents=True, exist_ok=True)
             self.options.write_text(OPTIONS_TEMPLATE, encoding="utf-8")
 
-    def start(self) -> None:
-        if self.owned or self._status().running:     # one Spinema at a time
-            return
-        self.ensure_options()
-        flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-        self._process = self._popen(
-            [*self._program, f"@{self.options}"], stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            env={**os.environ, STOP_ON_EOF: "1"}, creationflags=flags)
+    def start(self, check_status: bool = True) -> None:
+        """check_status: not when another Spinema is running (started by hand)."""
+        with self._lock:
+            if self.owned or (check_status and self._status().running):
+                return
+            self.ensure_options()
+            self._close_errors()
+            self.errors.parent.mkdir(parents=True, exist_ok=True)
+            # its console output, rewritten on every start: an error before its log
+            # starts (a wrong option) lands here too
+            self._errors = self.errors.open("w", encoding="utf-8")
+            flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+            self._process = self._popen(
+                [*self._program, f"@{self.options}"], stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL, stderr=self._errors,
+                env={**os.environ, STOP_ON_EOF: "1"}, creationflags=flags)
 
     def stop(self, timeout: float = STOP_TIMEOUT) -> None:
-        process, self._process = self._process, None
-        if process is None or process.poll() is not None:
-            return
-        if process.stdin is not None:
-            process.stdin.close()            # Spinema unmounts and exits
-        try:
-            process.wait(timeout)
-        except subprocess.TimeoutExpired:
-            process.terminate()
+        """Owned until it has exited: no second Spinema on a share still in use."""
+        with self._lock:
+            process = self._process
+            if process is not None and process.poll() is None:
+                if process.stdin is not None:
+                    process.stdin.close()        # Spinema unmounts and exits
+                try:
+                    process.wait(timeout)
+                except subprocess.TimeoutExpired:
+                    process.terminate()
+                    process.wait()               # reaped
+            self._process = None
+            self._close_errors()
+
+    def _close_errors(self) -> None:
+        if self._errors is not None:
+            self._errors.close()
+            self._errors = None
 
     def restart(self) -> None:
-        self.stop()
-        self.start()
+        """A terminated Spinema's status file says "running" until it is stale:
+        not a reason to start nothing."""
+        with self._lock:
+            if not self.owned:               # never a second one next to a hand-started one
+                return
+            self.stop()
+            self.start(check_status=False)

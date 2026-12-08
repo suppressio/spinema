@@ -2,6 +2,7 @@
 the menu shown for it, the URL, and starting/stopping Spinema with a fake process."""
 import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -204,11 +205,16 @@ class FakeProcess:
         self.returncode: int | None = None
         self.terminated = False
         self.exits_on_eof = True
+        self.on_wait: Callable[[], None] | None = None
 
     def poll(self) -> int | None:
         return self.returncode
 
     def wait(self, timeout: float | None = None) -> int:
+        if self.on_wait is not None:
+            self.on_wait()
+        if self.terminated:
+            return -15
         stdin = self.stdin
         if self.exits_on_eof and isinstance(stdin, FakeStdin) and stdin.closed:
             self.returncode = 0
@@ -217,7 +223,6 @@ class FakeProcess:
 
     def terminate(self) -> None:
         self.terminated = True
-        self.returncode = -15
 
 
 class FakeStdin:
@@ -235,7 +240,7 @@ def _controller(tmp_path: Path, started: list[FakeProcess],
         return process
 
     return Controller(options=tmp_path / "options.txt", program=["python3", "bd3d_fs.py"],
-                      popen=popen,  # pyright: ignore[reportArgumentType]
+                      errors=tmp_path / "spinema-console.log", popen=popen,  # pyright: ignore[reportArgumentType]
                       status=lambda: status or Status(running=False, drives=()))
 
 
@@ -289,6 +294,68 @@ def test_stop_terminates_a_program_that_does_not_stop(tmp_path: Path) -> None:
     started[0].exits_on_eof = False
     controller.stop(timeout=0)
     assert started[0].terminated
+
+
+def test_stop_waits_for_a_terminated_program(tmp_path: Path) -> None:
+    started: list[FakeProcess] = []
+    controller = _controller(tmp_path, started)
+    controller.start()
+    started[0].exits_on_eof = False
+    waits: list[bool] = []
+    started[0].on_wait = lambda: waits.append(started[0].terminated)
+    controller.stop(timeout=0)
+    assert waits == [False, True]                  # reaped after terminate()
+
+
+def test_owned_until_the_program_has_exited(tmp_path: Path) -> None:
+    """While Spinema unmounts it is still the tray's: Start is not offered, and a
+    second Spinema cannot start on the share the first is still releasing."""
+    started: list[FakeProcess] = []
+    controller = _controller(tmp_path, started)
+    controller.start()
+    seen: list[bool] = []
+
+    def during_stop() -> None:
+        seen.append(controller.owned)
+        controller.start()                         # a Start click meanwhile
+
+    started[0].on_wait = during_stop
+    controller.stop()
+    assert seen == [True]
+    assert len(started) == 1
+    assert not controller.owned
+
+
+def test_restart_after_a_forced_stop(tmp_path: Path) -> None:
+    """A terminated Spinema leaves its status file saying "running" until it goes
+    stale: restart starts the new one all the same."""
+    started: list[FakeProcess] = []
+    running = Status(running=True, drives=())
+    controller = _controller(tmp_path, started, status=running)
+    controller.start(check_status=False)
+    started[0].exits_on_eof = False
+    controller.restart()
+    assert len(started) == 2
+    assert controller.owned
+
+
+def test_errors_go_to_a_file(tmp_path: Path) -> None:
+    """A wrong line in the options file stops Spinema before its log exists:
+    its error output goes to a file, not lost."""
+    started: list[FakeProcess] = []
+    controller = _controller(tmp_path, started)
+    controller.start()
+    stderr = started[0].kwargs["stderr"]
+    assert stderr.name == str(tmp_path / "spinema-console.log")
+    controller.stop()
+    assert stderr.closed
+
+
+def test_restart_only_its_own(tmp_path: Path) -> None:
+    started: list[FakeProcess] = []
+    controller = _controller(tmp_path, started, status=Status(running=True, drives=()))
+    controller.restart()
+    assert started == []
 
 
 def test_restart(tmp_path: Path) -> None:
