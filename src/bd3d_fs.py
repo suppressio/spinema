@@ -28,6 +28,7 @@ import importlib
 import logging
 import logging.handlers
 import os
+import re
 import shutil
 import signal
 import stat
@@ -106,6 +107,7 @@ def log_to_file(path: str) -> None:
         return
     handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%Y-%m-%d %H:%M:%S"))
     logging.getLogger().addHandler(handler)
+    quiet_console()                  # the whole log is in this file now
 
 
 GONE_AFTER = 2                       # "no disc" answers in a row before we believe it
@@ -338,9 +340,22 @@ class OptionsFileParser(argparse.ArgumentParser):
         line = arg_line.strip()
         if not line or line.startswith("#"):
             return []
+        if not line.startswith("--"):
+            return [line]
+        line = re.sub(r"\s+#.*$", "", line)    # a comment after an option
         # an option and its value split at the first space, the value kept whole
-        return line.split(None, 1) if line.startswith("--") and "=" not in line.split(None, 1)[0] \
-            else [line]
+        return [line] if "=" in line.split(None, 1)[0] else line.split(None, 1)
+
+
+def quiet_console(environ: Mapping[str, str] | None = None) -> None:
+    """Under the tray (STOP_ON_EOF) the console is a file it never rotates: only
+    warnings and errors there; the whole log stays in the rotated log file."""
+    if (os.environ if environ is None else environ).get(STOP_ON_EOF) != "1":
+        return
+    for handler in logging.getLogger().handlers:
+        if isinstance(handler, logging.StreamHandler) \
+                and not isinstance(handler, logging.FileHandler):
+            handler.setLevel(logging.WARNING)
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -4,6 +4,7 @@ disc's files on insertion/eject."""
 import io
 import json
 import logging
+import logging.handlers
 import os
 import signal
 import subprocess
@@ -897,6 +898,35 @@ def test_options_file_option_and_value_on_one_line(tmp_path: Path) -> None:
     args = bd3d_fs.build_parser().parse_args([f"@{options}", "x.mkv"])
     assert args.audio_lang == "ita,eng"
     assert args.loader == "simple"
+
+
+def test_options_file_comment_after_an_option(tmp_path: Path) -> None:
+    options = tmp_path / "options.txt"
+    options.write_text("--lookup   # names from TheDiscDB\n", encoding="utf-8")
+    args = bd3d_fs.build_parser().parse_args([f"@{options}", "x.mkv"])
+    assert args.lookup is True
+    assert args.sources == ["x.mkv"]
+
+
+def test_console_quiet_under_the_tray(tmp_path: Path) -> None:
+    """Under the tray the console goes to a file that is never rotated: only
+    warnings there, the whole log stays in the rotated spinema.log."""
+    root = logging.getLogger()
+    console = logging.StreamHandler(io.StringIO())
+    rotated = logging.handlers.RotatingFileHandler(tmp_path / "x.log")
+    root.addHandler(console)
+    root.addHandler(rotated)
+    try:
+        bd3d_fs.quiet_console({"SPINEMA_STOP_ON_EOF": "1"})
+        assert console.level == logging.WARNING
+        assert rotated.level == logging.NOTSET
+        console.setLevel(logging.NOTSET)
+        bd3d_fs.quiet_console({})
+        assert console.level == logging.NOTSET
+    finally:
+        root.removeHandler(console)
+        root.removeHandler(rotated)
+        rotated.close()
 
 
 def test_stop_on_end_of_input_without_stdin() -> None:
