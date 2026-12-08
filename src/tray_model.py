@@ -9,6 +9,7 @@ without a console cannot send Ctrl+C. If the tray ends, the pipe closes and its
 Spinema stops with it.
 """
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -26,6 +27,8 @@ __all__ = ["STOP_ON_EOF", "Controller", "Drive", "Entry", "IconState", "Status",
            "current_drive", "eject_target", "icon_state", "language", "menu", "read_status",
            "spinema_command", "texts", "thediscdb_url", "tooltip"]
 
+log = logging.getLogger("spinema-tray")
+
 # a file not rewritten for this long belongs to a program that is gone (killed)
 STALE_AFTER = 3 * HEARTBEAT
 STOP_TIMEOUT = 20      # seconds Spinema gets to unmount before it is terminated
@@ -35,8 +38,9 @@ OPTIONS_TEMPLATE = """\
 # Spinema options, one per line (spinema --help lists them all), for example:
 #   --audio-lang=ita,eng
 # Remove --lookup to stop asking TheDiscDB for names. Restart Spinema from the tray
-# to apply a change. A line Spinema refuses keeps it from starting: the reason is
-# in spinema-console.log, next to spinema.log.
+# to apply a change. A " #" after an option starts a comment. A line Spinema
+# refuses keeps it from starting: the reason is in spinema-console.log, next to
+# spinema.log.
 --lookup
 """
 
@@ -279,20 +283,27 @@ class Controller:
                 try:
                     process.wait(timeout)
                 except subprocess.TimeoutExpired:
-                    self._end(process)
+                    if not self._end(process):
+                        # stuck in the kernel (a drive read): still ours, so no
+                        # second Spinema starts; owned turns False once it exits
+                        log.warning("Spinema did not exit %ss after being killed",
+                                    END_TIMEOUT)
+                        return
             self._process = None
             self._close_errors()
 
     @staticmethod
-    def _end(process: Process) -> None:
-        """terminate, then kill: Stop and Quit never hang on a stuck Spinema."""
+    def _end(process: Process) -> bool:
+        """terminate, then kill, each with a timeout: Stop and Quit never hang on
+        a stuck Spinema. False when it is still there."""
         for end in (process.terminate, process.kill):
             end()
             try:
                 process.wait(END_TIMEOUT)        # reaped
             except subprocess.TimeoutExpired:
                 continue
-            break
+            return True
+        return False
 
     def _close_errors(self) -> None:
         if self._errors is not None:

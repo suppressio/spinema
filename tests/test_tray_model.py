@@ -206,7 +206,9 @@ class FakeProcess:
         self.terminated = False
         self.exits_on_eof = True
         self.ignores_terminate = False
+        self.ignores_kill = False
         self.killed = False
+        self.ends: list[str] = []
         self.on_wait: Callable[[], None] | None = None
 
     def poll(self) -> int | None:
@@ -218,7 +220,7 @@ class FakeProcess:
         if self.killed or (self.terminated and not self.ignores_terminate):
             self.returncode = -9 if self.killed else -15
             return self.returncode
-        if self.terminated:
+        if self.terminated or self.ends:
             raise subprocess.TimeoutExpired(self.args, timeout or 0)
         stdin = self.stdin
         if self.exits_on_eof and isinstance(stdin, FakeStdin) and stdin.closed:
@@ -228,9 +230,11 @@ class FakeProcess:
 
     def terminate(self) -> None:
         self.terminated = True
+        self.ends.append("terminate")
 
     def kill(self) -> None:
-        self.killed = True
+        self.ends.append("kill")
+        self.killed = not self.ignores_kill
 
 
 class FakeStdin:
@@ -313,6 +317,7 @@ def test_stop_waits_for_a_terminated_program(tmp_path: Path) -> None:
     started[0].on_wait = lambda: waits.append(started[0].terminated)
     controller.stop(timeout=0)
     assert waits == [False, True]                  # reaped after terminate()
+    assert started[0].ends == ["terminate"]
 
 
 def test_stop_kills_a_program_that_ignores_terminate(tmp_path: Path) -> None:
@@ -323,7 +328,22 @@ def test_stop_kills_a_program_that_ignores_terminate(tmp_path: Path) -> None:
     started[0].exits_on_eof = False
     started[0].ignores_terminate = True
     controller.stop(timeout=0)
-    assert started[0].killed
+    assert started[0].ends == ["terminate", "kill"]
+    assert not controller.owned
+
+
+def test_stop_keeps_a_program_that_survives_kill(tmp_path: Path) -> None:
+    """Stuck in the kernel: Stop returns, and it stays the tray's (no Start of a
+    second Spinema) until it really exits."""
+    started: list[FakeProcess] = []
+    controller = _controller(tmp_path, started)
+    controller.start()
+    started[0].exits_on_eof = False
+    started[0].ignores_terminate = True
+    started[0].ignores_kill = True
+    controller.stop(timeout=0)
+    assert controller.owned
+    started[0].returncode = -9                       # it exits at last
     assert not controller.owned
 
 
