@@ -1,0 +1,97 @@
+🌐 [English](TRAY.md) | **Italiano**
+
+# L'icona nel vassoio (tray)
+
+> Guida corrente a spinema-tray, il companion opzionale nel vassoio (#251), e a
+> come contribuire un disco a TheDiscDB da lì. L'installazione è trattata in
+> [INSTALLATION.it.md](INSTALLATION.it.md) (Linux) e [WINDOWS.it.md](WINDOWS.it.md);
+> le opzioni che il file del tray può contenere sono in [OPTIONS.it.md](OPTIONS.it.md).
+
+spinema-tray è un'icona accanto all'orologio: avvia e ferma Spinema, mostra cosa
+fa il lettore, espelle il disco e apre la pagina del disco su
+[TheDiscDB](https://thediscdb.com). Non tocca mai il lettore né la condivisione:
+legge un file di stato che Spinema avviato tiene aggiornato, e si limita ad
+avviare e fermare il programma. Senza di lui, Spinema funziona uguale dalla sua
+scorciatoia.
+
+## Avviare il tray
+
+**Linux.** Dopo l'installazione ([`.deb`](INSTALLATION.it.md) oppure
+`install.sh --tray`), il menu delle applicazioni ha la voce "Spinema tray"; il
+comando è `spinema-tray`. Per averlo a ogni accesso, copia il suo launcher
+nella cartella di autostart (su tua scelta, mai fatto per te):
+
+```bash
+cp /usr/local/share/applications/spinema-tray.desktop ~/.config/autostart/
+```
+
+GNOME mostra gli indicatori delle applicazioni solo con l'estensione
+AppIndicator installata (su Debian e Ubuntu:
+`gnome-shell-extension-appindicator`); KDE Plasma e gli altri desktop la
+mostrano da sola.
+
+**Windows.** L'[installer](WINDOWS.it.md) aggiunge una scorciatoia "Spinema
+tray" al menu Start (`pythonw.exe`, quindi senza finestra di console). In una
+sua pagina l'installer chiede se il tray deve partire all'accesso: la casella è
+deselezionata, e solo una spunta crea la scorciatoia nella cartella Startup.
+Né la pagina del tray né le altre cambiano qualcosa in un'installazione silenziosa.
+
+## L'icona e i suoi stati
+
+L'icona è il disco di Spinema, disegnata dal programma stesso:
+
+| Stato | Icona |
+|---|---|
+| Spinema non avviato | disco grigio |
+| Avviato, nessun disco nel lettore | disco a colori |
+| Lettura di un disco | disco a colori, pallino giallo |
+| Disco pronto | disco a colori, pallino verde |
+| Errore su un disco | disco a colori, pallino rosso |
+
+Il tooltip mostra la stessa riga del titolo nel menu: "Spinema non è avviato",
+il titolo del disco, "Lettura del disco..." o l'errore.
+
+## Il menu
+
+| Voce | Cosa fa |
+|---|---|
+| titolo | Il titolo del disco, oppure lo stato qui sopra. Non cliccabile. |
+| Apri su TheDiscDB / Aggiungi questo disco a TheDiscDB | Apre la pagina del disco su TheDiscDB (vedi sotto). Solo con un disco nel lettore. |
+| Avvia Spinema / Ferma Spinema | Avvia Spinema tramite il tray, o ferma quello avviato dal tray. Se Spinema è stato avviato a mano, la voce diventa "Avviato altrove" e non avvia una seconda copia. |
+| Riavvia Spinema | Ferma e riavvia; solo per uno Spinema avviato dal tray. Utile dopo una modifica al file delle opzioni. |
+| Espelli disco | Chiede al lettore di espellere il disco; mentre Spinema lo sta ancora leggendo, il lettore può rifiutare. |
+| Opzioni... | Apre `options.txt` (vedi sotto). |
+| Mostra output / Nascondi output | Apre e chiude la finestra del log (vedi sotto). |
+| Esci | Ferma Spinema se è del tray, poi chiude il tray. |
+
+## Il file delle opzioni e i log
+
+"Opzioni..." apre `options.txt`, accanto al log di Spinema (`~/.local/state/spinema/`
+su Linux, `%LOCALAPPDATA%\spinema\` su Windows). Contiene opzioni di Spinema,
+una per riga, applicate quando Spinema viene (ri)avviato dal tray; `--lookup` è
+presente per impostazione predefinita. Una riga che Spinema rifiuta lo impedisce
+di partire: il motivo è in `spinema-console.log`, nella stessa cartella.
+
+"Mostra output" apre una piccola finestra con il log di Spinema, gli stessi
+file che apriresti a mano. Chiuderla lo nasconde soltanto.
+
+## Contribuire un disco a TheDiscDB
+
+Con un disco nel lettore, la voce del menu apre
+`https://thediscdb.com/search/disc?dischash=<l'hash del contenuto del disco>`
+nel browser:
+
+1. Se TheDiscDB conosce il disco, questa è la sua pagina: niente da fare.
+2. Se non lo conosce, il sito propone **"Submit this disc"**. TheDiscDB chiede
+   al browser di leggere la cartella del disco (Chrome e Edge lo supportano);
+   la scansione avviene interamente dal lato del sito — l'URL che Spinema ha
+   aperto porta solo l'hash del contenuto, e da qui in poi Spinema non c'entra
+   più nulla.
+3. Accedi con un account GitHub, controlla ciò che il sito propone, invia. Il
+   disco viene riveduto come ogni contributo TheDiscDB; una volta accettato,
+   `--lookup` e il tray lo trovano al prossimo inserimento.
+
+L'hash identifica il disco dal suo contenuto (la dimensione dei suoi file di
+stream), quindi non contiene titoli né nulla di personale;
+[OPTIONS.it.md](OPTIONS.it.md#ricerca-online-degli-episodi) descrive come viene
+calcolato.

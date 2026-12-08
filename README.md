@@ -142,6 +142,8 @@ The defaults offer every language on the disc. Most people want only their own: 
 
 Something does not work? See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md), which also says how to report a problem.
 
+The tray icon (start and stop, eject, TheDiscDB): [docs/TRAY.md](docs/TRAY.md).
+
 ## Limits
 
 - The last ~2.7 seconds of every movie (after the end credits) are black: the tail of the file is synthetic.

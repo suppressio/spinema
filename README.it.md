@@ -142,6 +142,8 @@ Di default vengono offerte tutte le lingue del disco. Quasi tutti vogliono solo 
 
 Qualcosa non funziona? Vedi [docs/TROUBLESHOOTING.it.md](docs/TROUBLESHOOTING.it.md), che dice anche come segnalare un problema.
 
+L'icona nel vassoio (avvia e ferma, espelli, TheDiscDB): [docs/TRAY.it.md](docs/TRAY.it.md).
+
 ## Limiti
 
 - Gli ultimi ~2,7 secondi di ogni film (dopo i titoli di coda) sono neri: la coda del file è sintetica.
