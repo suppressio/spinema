@@ -47,6 +47,9 @@ HEARTBEAT = 10        # seconds between rewrites when nothing changes
 REPLACE_TRIES = 3     # Windows: renames tried while a reader holds the file open
 REPLACE_PAUSE = 0.05  # seconds between them
 FILE_NAME = "status.json"
+# set by spinema-tray (#251) when it starts the program with a pipe on stdin:
+# the program stops when that pipe closes
+STOP_ON_EOF = "SPINEMA_STOP_ON_EOF"
 
 State = Literal["empty", "scanning", "ready", "error"]
 
