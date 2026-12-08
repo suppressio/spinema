@@ -73,7 +73,7 @@ class Tray:
             errors=osplatform.default_program_log().parent / "spinema-console.log",
             popen=subprocess.Popen, status=self.read)
         self.window = LogWindow(osplatform.default_program_log(),
-                                f"Spinema - {self.t['output']}", popen=subprocess.Popen)
+                                f"Spinema - {self.t['log_title']}", popen=subprocess.Popen)
         self.status = self.read()
         self.owned = False
         self.shown = False

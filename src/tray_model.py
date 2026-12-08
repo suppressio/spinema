@@ -53,7 +53,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "open_thediscdb": "Open on TheDiscDB",
         "contribute": "Contribute this disc to TheDiscDB",
         "options": "Options...", "restart": "Restart Spinema", "output": "Show output",
-        "hide_output": "Hide output",
+        "hide_output": "Hide output", "log_title": "output",
         "quit": "Quit",
     },
     "it": {
@@ -64,7 +64,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "open_thediscdb": "Apri su TheDiscDB",
         "contribute": "Aggiungi questo disco a TheDiscDB",
         "options": "Opzioni...", "restart": "Riavvia Spinema", "output": "Mostra output",
-        "hide_output": "Nascondi output",
+        "hide_output": "Nascondi output", "log_title": "output",
         "quit": "Esci",
     },
 }
@@ -342,16 +342,17 @@ class LogWindow:
     @property
     def visible(self) -> bool:
         """Open: closing it with its own button ends its process."""
-        return self._process is not None and self._process.poll() is None
+        process = self._process           # once: another thread may close it meanwhile
+        return process is not None and process.poll() is None
 
     def show(self) -> None:
         """Opens it; one already open is replaced, so it comes to the front (a
         window of another process cannot be raised the same way everywhere)."""
         self.close()
         flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        # stderr the tray's own: a window that cannot start (no tkinter) says why
         self._process = self._popen(self._command, stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    creationflags=flags)
+                                    stdout=subprocess.DEVNULL, creationflags=flags)
 
     def close(self) -> None:
         process, self._process = self._process, None
@@ -361,3 +362,7 @@ class LogWindow:
                 process.wait(END_TIMEOUT)
             except subprocess.TimeoutExpired:
                 process.kill()
+                try:
+                    process.wait(END_TIMEOUT)    # reaped
+                except subprocess.TimeoutExpired:
+                    log.warning("the log window did not exit after being killed")
