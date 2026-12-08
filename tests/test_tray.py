@@ -17,7 +17,7 @@ def test_the_install_bin_folder_goes_first_on_path(tmp_path: Path, monkeypatch: 
     (install / "src").mkdir()
     monkeypatch.setattr(tray, "__file__", str(install / "src" / "tray.py"))
     monkeypatch.setenv("PATH", "/usr/bin")
-    tray.bin_first_on_path()
+    tray.bin_first_on_path()  # pyright: ignore[reportAttributeAccessIssue]
     assert os.environ["PATH"] == f"{install / 'bin'}{os.pathsep}/usr/bin"
 
 
@@ -25,5 +25,5 @@ def test_a_clone_has_no_bin_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     (tmp_path / "src").mkdir()
     monkeypatch.setattr(tray, "__file__", str(tmp_path / "src" / "tray.py"))
     monkeypatch.setenv("PATH", "/usr/bin")
-    tray.bin_first_on_path()
+    tray.bin_first_on_path()  # pyright: ignore[reportAttributeAccessIssue]
     assert os.environ["PATH"] == "/usr/bin"
