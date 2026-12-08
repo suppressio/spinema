@@ -43,4 +43,5 @@ done
 sudo rm -rf "${remove[@]}"
 sudo rmdir "$BASE/Disks" "$BASE" /srv/bd3d 2>/dev/null || true
 echo "Removed. Packages left installed: ffmpeg fuse3 samba libbluray libaacs0 libbdplus0 libdvdread"
-echo "(remove them with apt if nothing else needs them)"
+echo "(remove them with apt if nothing else needs them; with --tray also python3-pystray python3-pil python3-tk)"
+echo "A copy of spinema-tray.desktop in ~/.config/autostart is yours to remove."
