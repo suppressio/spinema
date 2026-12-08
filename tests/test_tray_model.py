@@ -205,6 +205,8 @@ class FakeProcess:
         self.returncode: int | None = None
         self.terminated = False
         self.exits_on_eof = True
+        self.ignores_terminate = False
+        self.killed = False
         self.on_wait: Callable[[], None] | None = None
 
     def poll(self) -> int | None:
@@ -213,8 +215,11 @@ class FakeProcess:
     def wait(self, timeout: float | None = None) -> int:
         if self.on_wait is not None:
             self.on_wait()
+        if self.killed or (self.terminated and not self.ignores_terminate):
+            self.returncode = -9 if self.killed else -15
+            return self.returncode
         if self.terminated:
-            return -15
+            raise subprocess.TimeoutExpired(self.args, timeout or 0)
         stdin = self.stdin
         if self.exits_on_eof and isinstance(stdin, FakeStdin) and stdin.closed:
             self.returncode = 0
@@ -223,6 +228,9 @@ class FakeProcess:
 
     def terminate(self) -> None:
         self.terminated = True
+
+    def kill(self) -> None:
+        self.killed = True
 
 
 class FakeStdin:
@@ -305,6 +313,25 @@ def test_stop_waits_for_a_terminated_program(tmp_path: Path) -> None:
     started[0].on_wait = lambda: waits.append(started[0].terminated)
     controller.stop(timeout=0)
     assert waits == [False, True]                  # reaped after terminate()
+
+
+def test_stop_kills_a_program_that_ignores_terminate(tmp_path: Path) -> None:
+    """Stuck on its way out: killed, so Stop and Quit never hang."""
+    started: list[FakeProcess] = []
+    controller = _controller(tmp_path, started)
+    controller.start()
+    started[0].exits_on_eof = False
+    started[0].ignores_terminate = True
+    controller.stop(timeout=0)
+    assert started[0].killed
+    assert not controller.owned
+
+
+def test_child_writes_utf8(tmp_path: Path) -> None:
+    """Its console file is UTF-8 on Windows too, whatever the code page."""
+    started: list[FakeProcess] = []
+    _controller(tmp_path, started).start()
+    assert started[0].kwargs["env"]["PYTHONIOENCODING"] == "utf-8"
 
 
 def test_owned_until_the_program_has_exited(tmp_path: Path) -> None:

@@ -29,13 +29,14 @@ __all__ = ["STOP_ON_EOF", "Controller", "Drive", "Entry", "IconState", "Status",
 # a file not rewritten for this long belongs to a program that is gone (killed)
 STALE_AFTER = 3 * HEARTBEAT
 STOP_TIMEOUT = 20      # seconds Spinema gets to unmount before it is terminated
+END_TIMEOUT = 5        # then for terminate, then for kill
 
 OPTIONS_TEMPLATE = """\
 # Spinema options, one per line (spinema --help lists them all), for example:
 #   --audio-lang=ita,eng
 # Remove --lookup to stop asking TheDiscDB for names. Restart Spinema from the tray
 # to apply a change. A line Spinema refuses keeps it from starting: the reason is
-# at the end of spinema-console.log, next to spinema.log.
+# in spinema-console.log, next to spinema.log.
 --lookup
 """
 
@@ -215,6 +216,7 @@ class Process(Protocol):
     def poll(self) -> int | None: ...
     def wait(self, timeout: float | None = None) -> int: ...
     def terminate(self) -> None: ...
+    def kill(self) -> None: ...
 
 
 def spinema_command() -> list[str]:
@@ -257,14 +259,15 @@ class Controller:
             self.ensure_options()
             self._close_errors()
             self.errors.parent.mkdir(parents=True, exist_ok=True)
-            # its console output, rewritten on every start: an error before its log
+            # its warnings and errors, rewritten on every start: one before its log
             # starts (a wrong option) lands here too
             self._errors = self.errors.open("w", encoding="utf-8")
             flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
             self._process = self._popen(
                 [*self._program, f"@{self.options}"], stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL, stderr=self._errors,
-                env={**os.environ, STOP_ON_EOF: "1"}, creationflags=flags)
+                env={**os.environ, STOP_ON_EOF: "1", "PYTHONIOENCODING": "utf-8"},
+                creationflags=flags)
 
     def stop(self, timeout: float = STOP_TIMEOUT) -> None:
         """Owned until it has exited: no second Spinema on a share still in use."""
@@ -276,10 +279,20 @@ class Controller:
                 try:
                     process.wait(timeout)
                 except subprocess.TimeoutExpired:
-                    process.terminate()
-                    process.wait()               # reaped
+                    self._end(process)
             self._process = None
             self._close_errors()
+
+    @staticmethod
+    def _end(process: Process) -> None:
+        """terminate, then kill: Stop and Quit never hang on a stuck Spinema."""
+        for end in (process.terminate, process.kill):
+            end()
+            try:
+                process.wait(END_TIMEOUT)        # reaped
+            except subprocess.TimeoutExpired:
+                continue
+            break
 
     def _close_errors(self) -> None:
         if self._errors is not None:
