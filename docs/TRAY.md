@@ -46,7 +46,7 @@ The icon is the Spinema disc, drawn by the program itself:
 | Reading a disc | coloured disc, yellow dot |
 | Disc ready | coloured disc, green dot |
 | Error on a disc | coloured disc, red dot |
-| Options changed, Spinema not restarted yet | an orange badge with "!", top left, over any of the above |
+| Options changed, Spinema not restarted yet | a tall orange "!" on the left, over any of the above |
 
 The tooltip shows the same line as the menu's headline: "Spinema is not
 running", the disc's title, "Reading the disc..." or the error.
@@ -86,7 +86,7 @@ system's language, English, the languages already chosen, and every language
 of the disc in the drive, including the ones not offered now. To get a
 language of a new disc, insert it, open the menu and tick it.
 
-A changed option applies when Spinema restarts: the icon shows the "!" badge
+A changed option applies when Spinema restarts: the icon shows the orange "!"
 and the restart entry says so until then. With Spinema stopped there is nothing
 to restart: the next start reads the file.
 

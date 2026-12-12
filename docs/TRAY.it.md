@@ -47,7 +47,7 @@ L'icona è il disco di Spinema, disegnata dal programma stesso:
 | Lettura di un disco | disco a colori, pallino giallo |
 | Disco pronto | disco a colori, pallino verde |
 | Errore su un disco | disco a colori, pallino rosso |
-| Opzioni cambiate, Spinema non ancora riavviato | un bollino arancione con "!", in alto a sinistra, sopra uno qualsiasi degli stati qui sopra |
+| Opzioni cambiate, Spinema non ancora riavviato | un "!" arancione alto, a sinistra, sopra uno qualsiasi degli stati qui sopra |
 
 Il tooltip mostra la stessa riga del titolo nel menu: "Spinema non è avviato",
 il titolo del disco, "Lettura del disco..." o l'errore.
@@ -88,7 +88,7 @@ lingue del disco nel lettore, anche quelle che ora non sono offerte. Per avere
 una lingua di un disco nuovo, inseriscilo, apri il menu e spuntala.
 
 Un'opzione cambiata vale dal riavvio di Spinema: fino ad allora l'icona mostra
-il bollino "!" e la voce di riavvio lo dice. Con Spinema fermo non c'è niente da
+il "!" arancione e la voce di riavvio lo dice. Con Spinema fermo non c'è niente da
 riavviare: il prossimo avvio legge il file.
 
 ## Il file delle opzioni e i log
