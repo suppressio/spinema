@@ -5,10 +5,12 @@ by flipping the WINDOWS flag and replacing kernel32 with a fake, the same
 trick used below for fcntl on Linux."""
 import ctypes
 import os
+import struct
 import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -113,6 +115,67 @@ def test_drive_status_windows_cannot_open_drive_is_unknown(monkeypatch: pytest.M
     monkeypatch.setattr(osplatform, "kernel32", fake)
     assert drive_status("D:") == DriveStatus.UNKNOWN
     assert fake.calls.closed == []                         # nothing to close
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="fcntl is POSIX only; Windows reads its own counter (#282)")
+def test_media_generation_linux_is_the_last_change_time(monkeypatch: pytest.MonkeyPatch,
+                                                        tmp_path: Path) -> None:
+    """#282: CDROM_TIMED_MEDIA_CHANGE, the time of the last media change the kernel
+    saw: it moves on every swap, however short the tray stayed open."""
+    def ioctl(fd: int, request: int, arg: bytes) -> bytes:
+        assert request == 0x5396 and len(arg) == 16
+        return struct.pack("qQ", 261455063, 1)
+
+    device = tmp_path / "sr0"
+    device.touch()
+    monkeypatch.setattr(osplatform, "LINUX", True)
+    monkeypatch.setattr(osplatform, "fcntl", SimpleNamespace(ioctl=ioctl))
+    assert osplatform.media_generation(str(device)) == 261455063
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="fcntl is POSIX only; Windows reads its own counter (#282)")
+def test_media_generation_linux_unknown(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def fail(fd: int, request: int, arg: bytes) -> bytes:
+        raise OSError("ENOSYS: a kernel before 5.16, or a drive that cannot tell")
+
+    device = tmp_path / "sr0"
+    device.touch()
+    monkeypatch.setattr(osplatform, "LINUX", True)
+    monkeypatch.setattr(osplatform, "fcntl", SimpleNamespace(ioctl=fail))
+    assert osplatform.media_generation(str(device)) is None
+    assert osplatform.media_generation(str(tmp_path / "missing")) is None
+    monkeypatch.setattr(osplatform, "LINUX", False)
+    assert osplatform.media_generation(str(device)) is None
+
+
+def test_media_generation_windows_is_the_change_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#282: IOCTL_STORAGE_CHECK_VERIFY with a ULONG output buffer: how many times
+    the media has changed since the driver started."""
+    fake = _fake_kernel32(ok=True)
+
+    def device_io_control(*a: Any) -> bool:  # noqa: ANN401  ctypes byref objects
+        assert a[1] == 0x002D4800 and a[5] == 4
+        a[4]._obj.value = 9                                 # the driver fills the count
+        return True
+
+    fake.DeviceIoControl = device_io_control
+    monkeypatch.setattr(osplatform, "WINDOWS", True)
+    monkeypatch.setattr(osplatform, "kernel32", fake)
+    assert osplatform.media_generation("E:") == 9
+    assert fake.calls.closed == [1]
+
+
+@pytest.mark.parametrize("fake", [
+    _fake_kernel32(ok=False, last_error=21),                # no disc, or not ready
+    _fake_kernel32(handle=-1),                              # cannot open the drive
+])
+def test_media_generation_windows_unknown(monkeypatch: pytest.MonkeyPatch,
+                                          fake: SimpleNamespace) -> None:
+    monkeypatch.setattr(osplatform, "WINDOWS", True)
+    monkeypatch.setattr(osplatform, "kernel32", fake)
+    assert osplatform.media_generation("E:") is None
 
 
 def test_list_drives_windows_filters_by_drive_type(monkeypatch: pytest.MonkeyPatch) -> None:

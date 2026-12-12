@@ -65,6 +65,15 @@ def status_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     return path
 
 
+@pytest.fixture(autouse=True)
+def no_media_generation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The drive watch tests fake the drive: none of them asks the real one."""
+    def unknown(device: str) -> int | None:
+        return None
+
+    monkeypatch.setattr(bd3d_fs, "media_generation", unknown)
+
+
 def test_program_version(tmp_path: Path) -> None:
     (tmp_path / "version").write_text("v1.0.0-3-gabc1234\n")
     assert bd3d_fs.program_version(tmp_path) == "v1.0.0-3-gabc1234"
@@ -252,6 +261,110 @@ def test_watch_drive_reports_to_the_status_file(monkeypatch: pytest.MonkeyPatch,
         DriveReport("scanning"),
         DriveReport("error", message="BD+ disc: not decrypted", retrying=False),
     ]
+
+
+def test_watch_drive_sees_a_quick_swap(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#282: a swap with the tray open 2.6 s gives one "no disc" answer, then "not
+    ready" while the new disc spins up: never two "no disc" in a row. The media
+    generation the OS keeps moves all the same, and the new disc is opened. Values
+    as recorded on a real drive (Linux, CDROM_TIMED_MEDIA_CHANGE)."""
+    ok, no_disc, busy = DriveStatus.DISC, DriveStatus.EMPTY, DriveStatus.UNKNOWN
+    polls = iter([(ok, 100), (ok, 100), (no_disc, 100), (busy, 2046), (busy, 2049),
+                  (ok, 2065), (ok, 2065), (ok, 2065)])
+    generation: list[int | None] = [None]
+    events: list[str] = []
+
+    class NoMoreStatusError(Exception):
+        pass
+
+    def status(device: str) -> DriveStatus:
+        try:
+            drive, generation[0] = next(polls)
+        except StopIteration:
+            raise NoMoreStatusError from None
+        return drive
+
+    discs = iter(["Mad Max", "The Dark Knight Rises"])
+
+    def open_disc(device: str, langs: list[str] | None, *,
+                  lookup_enabled: bool = False) -> list[Source]:
+        movie = DiscSource(str(tmp_path / "d"))
+        movie.disc_name = next(discs)
+        events.append(f"open {movie.disc_name}")
+        return [movie]
+
+    class Lib:
+        def add(self, source: Source) -> list[FileEntry]:
+            return []
+
+        def remove(self, entries: Sequence[FileEntry]) -> None:
+            events.append("remove")
+
+    monkeypatch.setattr(bd3d_fs, "drive_status", status)
+    def current(device: str) -> int | None:
+        return generation[0]
+
+    monkeypatch.setattr(bd3d_fs, "media_generation", current)
+    monkeypatch.setattr(bd3d_fs, "open_disc", open_disc)
+    recorder = RecordingStatus(tmp_path / "status.json")
+    fake_stop = FakeStop()
+    monkeypatch.setattr(bd3d_fs.time, "monotonic", lambda: fake_stop.now)
+    with pytest.raises(NoMoreStatusError):
+        bd3d_fs.watch_drive("/dev/sr0", Lib(), None, False, recorder,
+                            cast("threading.Event", fake_stop))
+    assert events == ["open Mad Max", "remove", "open The Dark Knight Rises"]
+    assert [r.title for r in recorder.reports if r.state == "ready"] == \
+        ["Mad Max", "The Dark Knight Rises"]
+    assert recorder.reports[-1].state == "ready"
+
+
+def test_watch_drive_sees_a_swap_while_the_disc_is_opened(monkeypatch: pytest.MonkeyPatch,
+                                                          tmp_path: Path) -> None:
+    """#282, review: a swap while open_disc() still reads the old disc moves the
+    generation before it returns; the next poll must still see it as a change."""
+    generation = [100]
+    polls = iter([DriveStatus.DISC] * 3)
+    events: list[str] = []
+
+    class NoMoreStatusError(Exception):
+        pass
+
+    def status(device: str) -> DriveStatus:
+        try:
+            return next(polls)
+        except StopIteration:
+            raise NoMoreStatusError from None
+
+    def current(device: str) -> int | None:
+        return generation[0]
+
+    discs = iter(["Mad Max", "The Dark Knight Rises"])
+
+    def open_disc(device: str, langs: list[str] | None, *,
+                  lookup_enabled: bool = False) -> list[Source]:
+        movie = DiscSource(str(tmp_path / "d"))
+        movie.disc_name = next(discs)
+        events.append(f"open {movie.disc_name}")
+        generation[0] += 1           # swapped while the old disc was being read
+        return [movie]
+
+    class Lib:
+        def add(self, source: Source) -> list[FileEntry]:
+            return []
+
+        def remove(self, entries: Sequence[FileEntry]) -> None:
+            events.append("remove")
+
+    monkeypatch.setattr(bd3d_fs, "drive_status", status)
+    monkeypatch.setattr(bd3d_fs, "media_generation", current)
+    monkeypatch.setattr(bd3d_fs, "open_disc", open_disc)
+    fake_stop = FakeStop()
+    monkeypatch.setattr(bd3d_fs.time, "monotonic", lambda: fake_stop.now)
+    with pytest.raises(NoMoreStatusError):
+        bd3d_fs.watch_drive("/dev/sr0", Lib(), None, False,
+                            RecordingStatus(tmp_path / "status.json"),
+                            cast("threading.Event", fake_stop))
+    assert events[:3] == ["open Mad Max", "remove", "open The Dark Knight Rises"]
 
 
 def test_watch_drive_reports_a_retry(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
