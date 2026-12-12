@@ -13,6 +13,7 @@ import logging
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -21,7 +22,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 from urllib.parse import quote
 
-from status import HEARTBEAT, SCHEMA, STOP_ON_EOF
+from status import HEARTBEAT, REPLACE_PAUSE, REPLACE_TRIES, SCHEMA, STOP_ON_EOF
 
 __all__ = ["STOP_ON_EOF", "Controller", "Drive", "Entry", "IconState", "LogWindow", "Status",
            "current_drive", "eject_target", "icon_state", "language", "menu", "read_status",
@@ -334,10 +335,25 @@ class Controller:
 
     def write_options(self, text: str) -> None:
         """The Options menu's change; line ends written as given (a Windows file
-        keeps its CRLF, a Linux one its LF)."""
+        keeps its CRLF, a Linux one its LF). Written whole to a temporary file
+        renamed over the old one: a Spinema starting meanwhile reads either the
+        old file or the new one, never half of it."""
         self.options.parent.mkdir(parents=True, exist_ok=True)
-        with self.options.open("w", encoding="utf-8", newline="") as f:
-            f.write(text)
+        fd, tmp = tempfile.mkstemp(prefix=".options-", suffix=".tmp", dir=self.options.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+            for attempt in range(REPLACE_TRIES):
+                try:
+                    os.replace(tmp, self.options)
+                except PermissionError:    # Windows: a reader has it open right now
+                    if attempt == REPLACE_TRIES - 1:
+                        raise
+                    time.sleep(REPLACE_PAUSE)
+                else:
+                    return
+        finally:
+            Path(tmp).unlink(missing_ok=True)
 
     def start(self, check_status: bool = True) -> None:
         """check_status: not when another Spinema is running (started by hand)."""

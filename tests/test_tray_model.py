@@ -323,6 +323,28 @@ def test_options_file_line_ends_are_kept(tmp_path: Path) -> None:
     assert controller.options_text() == "--heavy\r\n--lookup\r\n"
 
 
+def test_options_file_replaced_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never truncated in place: a Spinema starting meanwhile reads a whole file
+    (Codex review). The old file stays when the new one cannot be put in place."""
+    controller = _controller(tmp_path, [])
+    controller.write_options("--heavy\n")
+    controller.write_options("--lookup\n")
+    assert [p.name for p in tmp_path.iterdir()] == ["options.txt"]   # no temporary left
+
+    def busy(src: str, dst: Path) -> None:
+        raise PermissionError("in use")
+
+    def no_wait(seconds: float) -> None:
+        pass
+
+    monkeypatch.setattr(tray_model.os, "replace", busy)
+    monkeypatch.setattr(tray_model.time, "sleep", no_wait)
+    with pytest.raises(PermissionError):
+        controller.write_options("--no-light\n")
+    assert controller.options_text() == "--lookup\n"
+    assert [p.name for p in tmp_path.iterdir()] == ["options.txt"]
+
+
 def test_start_keeps_the_users_options(tmp_path: Path) -> None:
     (tmp_path / "options.txt").write_text("--audio-lang=ita\n", encoding="utf-8")
     _controller(tmp_path, []).start()
