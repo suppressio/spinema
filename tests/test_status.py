@@ -28,14 +28,17 @@ def test_report_per_drive(tmp_path: Path) -> None:
     status.report("/dev/sr1", DriveReport("empty"))
     now[0] = 1003.0
     status.report("/dev/sr0", DriveReport("ready", title="Tron Legacy",
-                                          content_hash="ABC", lookup="found"))
+                                          content_hash="ABC", lookup="found",
+                                          audio_langs=("eng", "hun"), sub_langs=("ita",)))
     data = read(path)
     assert data["updated"] == 1003.0
     assert data["drives"] == {
         "/dev/sr0": {"state": "ready", "title": "Tron Legacy", "content_hash": "ABC",
-                     "lookup": "found", "message": None, "retrying": False},
+                     "lookup": "found", "message": None, "retrying": False,
+                     "audio_langs": ["eng", "hun"], "sub_langs": ["ita"]},
         "/dev/sr1": {"state": "empty", "title": None, "content_hash": None,
-                     "lookup": "not_run", "message": None, "retrying": False},
+                     "lookup": "not_run", "message": None, "retrying": False,
+                     "audio_langs": [], "sub_langs": []},
     }
 
 
@@ -50,7 +53,8 @@ def test_heartbeat_rewrites_the_time_only(tmp_path: Path) -> None:
     assert data["updated"] == 1010.0
     assert data["drives"] == {"E:": {"state": "error", "title": None, "content_hash": None,
                                      "lookup": "not_run", "message": "cannot decrypt",
-                                     "retrying": True}}
+                                     "retrying": True, "audio_langs": [],
+                                     "sub_langs": []}}
 
 
 def test_stopped_marks_not_running_and_clears_drives(tmp_path: Path) -> None:

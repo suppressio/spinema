@@ -134,12 +134,15 @@ def status_file_path() -> Path:
 
 def ready_report(found: list[Source]) -> DriveReport:
     """The status file's view of an opened disc (#250): its facts are the same on
-    every source of it."""
+    every source of it; its languages are those of all its titles (#285)."""
     if not found:
         return DriveReport("ready")
     first = found[0]
+    audio = dict.fromkeys(lang for s in found for lang in s.all_audio_langs)
+    subs = dict.fromkeys(t.lang for s in found for t in s.subs)
     return DriveReport("ready", title=first.disc_name or first.name,
-                       content_hash=first.content_hash, lookup=first.lookup_outcome)
+                       content_hash=first.content_hash, lookup=first.lookup_outcome,
+                       audio_langs=tuple(audio), sub_langs=tuple(subs))
 
 
 def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,

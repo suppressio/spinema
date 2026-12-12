@@ -82,6 +82,9 @@ class Source(ABC):
     sidecars: list[tuple[str, str]]
     mtime_ns: int        # timestamp shown for the virtual file
     audio_langs: list[str]    # languages of the audio tracks the pipeline outputs, in order
+    # every audio language of the title, offered or not, in disc order: the status
+    # file lists them for the tray's Options menu (#285)
+    all_audio_langs: list[str] = []  # noqa: RUF012 — only ever replaced wholesale
     subs: list[SubtitleTrack]  # subtitle tracks that can be drawn in
 
     label: str = ""      # prefix of the file name of a variant, e.g. "ITA"
@@ -194,6 +197,7 @@ class MkvSource(Source):
         if not chosen and audio:
             chosen = [audio[0]]
         self.audio_indexes: list[int] = [s["index"] for s in chosen]
+        self.all_audio_langs = list(dict.fromkeys(_lang_of(t) for t in audio))
         self.audio_langs = [_lang_of(s) for s in chosen]
         # PGS subtitle tracks, one per language, drawn from the same file (input #1)
         pgs = [s for s in streams if s.get("codec_name") == "hdmv_pgs_subtitle"]
@@ -1063,6 +1067,7 @@ class BlurayDiscSource(DiscSource):
 
         self.subs = list(_first_per_lang(items[0].subs))
         chosen_audio = _pick_audio(items[0].audio, audio_langs, log_as=self.name)
+        self.all_audio_langs = list(dict.fromkeys(a.lang for a in items[0].audio))
         self.audio_pids = [a.pid for a in chosen_audio]
         self.audio_langs = [a.lang for a in chosen_audio]
         self.audio_desc = ", ".join(f"{a.pid:#x} {a.lang} {a.codec}"
@@ -1232,6 +1237,7 @@ class DvdSource(DiscSource):
         main = [a for a in self.title.audio if not a.commentary]
         self.sub_desc = ", ".join(s.lang for s in self.subs) or "none"
         chosen = _pick_audio(main or self.title.audio, audio_langs, log_as=self.name)
+        self.all_audio_langs = list(dict.fromkeys(a.lang for a in main or self.title.audio))
         self.audio_pids = [a.stream for a in chosen]
         self.audio_langs = [a.lang for a in chosen]
         self.audio_desc = ", ".join(f"{a.stream:#x} {a.lang} {a.codec}"

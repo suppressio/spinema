@@ -18,6 +18,9 @@ change and every HEARTBEAT seconds:
   single-title disc, no hash).
 - retrying (state "error"): true while another attempt is coming, false once
   the program gave up on the disc (eject and reinsert it to try again).
+- audio_langs, sub_langs (state "ready"): every audio and subtitle language of
+  the disc's titles, offered or not, in disc order: the tray's Options menu
+  lists them (#285).
 - updated: a Unix time. A file not updated for a few heartbeats belongs to a
   program that is no longer running (killed, crashed): readers go by it rather
   than by the PID, which cannot be checked safely on every platform.
@@ -63,14 +66,19 @@ class DriveReport:
     lookup: Outcome = "not_run"
     message: str | None = None
     retrying: bool = False
+    audio_langs: tuple[str, ...] = ()
+    sub_langs: tuple[str, ...] = ()
 
 
-def _clean[T](value: T) -> T | str:
+def _clean(value: object) -> object:
     """Text as valid UTF-8 for any reader: a lone surrogate (a path decoded with
     surrogateescape, in an error message) becomes "?", which strict JSON
     parsers accept, instead of an escaped surrogate they reject."""
     if isinstance(value, str):
         return value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, tuple):
+        items: tuple[object, ...] = value  # pyright: ignore[reportUnknownVariableType]
+        return [_clean(v) for v in items]
     return value
 
 
