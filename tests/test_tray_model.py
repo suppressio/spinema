@@ -2,6 +2,7 @@
 the menu shown for it, the URL, and starting/stopping Spinema with a fake process."""
 import json
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -321,6 +322,15 @@ def test_options_file_line_ends_are_kept(tmp_path: Path) -> None:
     controller.write_options("--heavy\r\n--lookup\r\n")
     assert (tmp_path / "options.txt").read_bytes() == b"--heavy\r\n--lookup\r\n"
     assert controller.options_text() == "--heavy\r\n--lookup\r\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_options_file_keeps_its_mode(tmp_path: Path) -> None:
+    """Replacing it keeps who may read it (Codex review: mkstemp makes 0600 files)."""
+    (tmp_path / "options.txt").write_text("--lookup\n", encoding="utf-8")
+    (tmp_path / "options.txt").chmod(0o644)
+    _controller(tmp_path, []).write_options("--heavy\n")
+    assert (tmp_path / "options.txt").stat().st_mode & 0o777 == 0o644
 
 
 def test_options_file_replaced_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -8,9 +8,11 @@ same clean stop as Ctrl+C, and the same on Linux and Windows, where a program
 without a console cannot send Ctrl+C. If the tray ends, the pipe closes and its
 Spinema stops with it.
 """
+import contextlib
 import json
 import logging
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -341,6 +343,8 @@ class Controller:
         self.options.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(prefix=".options-", suffix=".tmp", dir=self.options.parent)
         try:
+            with contextlib.suppress(OSError):  # mkstemp's 0600 would replace the file's own mode
+                os.chmod(tmp, stat.S_IMODE(self.options.stat().st_mode))
             with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
                 f.write(text)
             for attempt in range(REPLACE_TRIES):
