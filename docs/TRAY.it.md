@@ -47,6 +47,7 @@ L'icona è il disco di Spinema, disegnata dal programma stesso:
 | Lettura di un disco | disco a colori, pallino giallo |
 | Disco pronto | disco a colori, pallino verde |
 | Errore su un disco | disco a colori, pallino rosso |
+| Opzioni cambiate, Spinema non ancora riavviato | un bollino arancione con "!", in alto a sinistra, sopra uno qualsiasi degli stati qui sopra |
 
 Il tooltip mostra la stessa riga del titolo nel menu: "Spinema non è avviato",
 il titolo del disco, "Lettura del disco..." o l'errore.
@@ -58,19 +59,49 @@ il titolo del disco, "Lettura del disco..." o l'errore.
 | titolo | Il titolo del disco, oppure lo stato qui sopra. Non cliccabile. |
 | Apri su TheDiscDB / Aggiungi questo disco a TheDiscDB | Apre la pagina del disco su TheDiscDB (vedi sotto). Solo con un disco nel lettore. |
 | Avvia Spinema / Ferma Spinema | Avvia Spinema tramite il tray, o ferma quello avviato dal tray. Se Spinema è stato avviato a mano, la voce diventa "Avviato altrove" e non avvia una seconda copia. |
-| Riavvia Spinema | Ferma e riavvia; solo per uno Spinema avviato dal tray. Utile dopo una modifica al file delle opzioni. |
+| Riavvia Spinema | Ferma e riavvia; solo per uno Spinema avviato dal tray. Dopo una modifica alle opzioni diventa "! Riavvia (necessario per le nuove opzioni)". |
 | Espelli disco | Chiede al lettore di espellere il disco; mentre Spinema lo sta ancora leggendo, il lettore può rifiutare. |
-| Opzioni... | Apre `options.txt` (vedi sotto). |
+| Opzioni | Un sottomenu che imposta le opzioni più usate (vedi sotto). |
 | Mostra output / Nascondi output | Apre e chiude la finestra del log (vedi sotto). |
 | Esci | Ferma Spinema se è del tray, poi chiude il tray. |
 
+## Il menu Opzioni
+
+Il sottomenu Opzioni imposta le opzioni di Spinema più usate. Le sue voci e
+`options.txt` sono la stessa cosa: una scelta nel menu riscrive la riga di
+quell'opzione nel file, e una riga scritta a mano compare nel menu entro un
+paio di secondi.
+
+| Voce | Opzione ([OPTIONS.it.md](OPTIONS.it.md)) |
+|---|---|
+| Condivisione Samba, Condivisione DLNA | `--share`; una delle due resta sempre attiva |
+| Cerca su TheDiscDB | `--lookup` |
+| Lingue per file: Una per file / Tutte in un file / Entrambi | `--audio-files` |
+| Lingue audio | `--audio-lang` |
+| Sottotitoli | `--subs` |
+| Copie Light, Copie Heavy | `--light` / `--no-light`, `--heavy` |
+| Opzioni avanzate... | apre `options.txt` |
+
+Gli elenchi delle lingue sono corti apposta: "Tutte" ("Tutti" e "Nessuno" per i
+sottotitoli), la lingua del sistema, l'inglese, le lingue già scelte e tutte le
+lingue del disco nel lettore, anche quelle che ora non sono offerte. Per avere
+una lingua di un disco nuovo, inseriscilo, apri il menu e spuntala.
+
+Un'opzione cambiata vale dal riavvio di Spinema: fino ad allora l'icona mostra
+il bollino "!" e la voce di riavvio lo dice. Con Spinema fermo non c'è niente da
+riavviare: il prossimo avvio legge il file.
+
 ## Il file delle opzioni e i log
 
-"Opzioni..." apre `options.txt`, accanto al log di Spinema (`~/.local/state/spinema/`
-su Linux, `%LOCALAPPDATA%\spinema\` su Windows). Contiene opzioni di Spinema,
-una per riga, applicate quando Spinema viene (ri)avviato dal tray; `--lookup` è
-presente per impostazione predefinita. Una riga che Spinema rifiuta lo impedisce
-di partire: il motivo è in `spinema-console.log`, nella stessa cartella.
+"Opzioni avanzate..." apre `options.txt`, nella cartella delle impostazioni
+dell'utente (`~/.config/spinema/` su Linux, `%APPDATA%\spinema\` su Windows).
+Contiene opzioni di Spinema, una per riga: quelle del menu e le altre, come
+`--http-port` o `--encoder`. I commenti (`#`) e le opzioni che il menu non
+gestisce restano come sono; un'opzione riportata al suo valore predefinito dal
+menu viene tolta, insieme a un commento sulla sua riga. `--lookup` è presente
+per impostazione predefinita. Una riga che Spinema rifiuta gli impedisce di
+partire: il motivo è in `spinema-console.log`, accanto al log di Spinema
+(`~/.local/state/spinema/` su Linux, `%LOCALAPPDATA%\spinema\` su Windows).
 
 "Mostra output" apre una piccola finestra con il log di Spinema, gli stessi
 file che apriresti a mano. Chiuderla lo nasconde soltanto.
