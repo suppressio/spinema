@@ -2526,3 +2526,15 @@ def test_bluray_lookup_offline_extras_get_titles(monkeypatch: pytest.MonkeyPatch
         ("S01E01 - Rick and Morty - Pilot", ""), ("S01E02 - Rick and Morty", ""),
         ("Rick and Morty - Extra 1 - Animatic", "Extra"), ("Rick and Morty - Extra 2", "Extra")]
 
+
+
+# --- every language of the title, for the tray's Options menu (#285) ---------
+
+def test_all_audio_langs_beyond_the_requested_ones(monkeypatch: pytest.MonkeyPatch,
+                                                   tmp_path: Path) -> None:
+    """The status file lists every audio language of the title, so the tray can
+    offer one --audio-lang leaves out."""
+    assert bluray(monkeypatch, tmp_path, FakeBluray(), ["ita"]).all_audio_langs == \
+        ["eng", "ita", "deu"]
+    assert dvd_source(monkeypatch, tmp_path, ["eng"]).all_audio_langs == ["ita", "eng"]
+    assert mkv(monkeypatch, tmp_path, ["eng"]).all_audio_langs == ["ita", "eng"]

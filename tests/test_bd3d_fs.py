@@ -256,7 +256,8 @@ def test_watch_drive_reports_to_the_status_file(monkeypatch: pytest.MonkeyPatch,
     assert recorder.reports == [
         DriveReport("empty"),
         DriveReport("scanning"),
-        DriveReport("ready", title="TRON_LEGACY_3D", content_hash="ABC", lookup="found"),
+        DriveReport("ready", title="TRON_LEGACY_3D", content_hash="ABC", lookup="found",
+                    sub_langs=("ita", "eng", "fra")),
         DriveReport("empty"),
         DriveReport("scanning"),
         DriveReport("error", message="BD+ disc: not decrypted", retrying=False),
@@ -1062,3 +1063,17 @@ def test_stop_on_end_of_input_only_when_asked() -> None:
     assert bd3d_fs.watch_end_of_input(stop, {bd3d_fs.STOP_ON_EOF: "1"},
                                       io.StringIO("")) is True
     assert stop.wait(5)
+
+
+def test_ready_report_lists_the_discs_languages(tmp_path: Path) -> None:
+    """Every audio and subtitle language of the disc's titles, offered or not, in
+    disc order and once each: the tray's Options menu lists them (#285)."""
+    movie, extra = DiscSource(str(tmp_path / "d")), DiscSource(str(tmp_path / "d"))
+    movie.disc_name = "Tron"
+    movie.all_audio_langs, extra.all_audio_langs = ["eng", "ita"], ["eng", "hun"]
+    movie.subs = [sources.SubTrack(0x1200, "ita"), sources.SubTrack(0x1201, "eng")]
+    extra.subs = [sources.SubTrack(0x1200, "hun")]
+    report = bd3d_fs.ready_report([movie, extra])
+    assert (report.title, report.audio_langs, report.sub_langs) == \
+        ("Tron", ("eng", "ita", "hun"), ("ita", "eng", "hun"))
+    assert bd3d_fs.ready_report([]) == DriveReport("ready")
