@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import string
+import struct
 import subprocess
 import sys
 from ctypes import wintypes
@@ -226,6 +227,57 @@ def drive_status(device: str) -> DriveStatus:
     if WINDOWS:
         return _drive_status_windows(device)
     return _drive_status_linux(device) if LINUX else DriveStatus.UNKNOWN
+
+
+_CDROM_TIMED_MEDIA_CHANGE = 0x5396     # linux/cdrom.h, kernel 5.16 and later
+
+
+def _media_generation_linux(device: str) -> int | None:
+    if sys.platform == "win32":          # for pyright, as in _drive_status_linux
+        return None
+    try:
+        fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        # struct cdrom_timed_media_change_info: the time in ms of the last media
+        # change the kernel saw, and flags; asking also makes it check for one
+        info = fcntl.ioctl(fd, _CDROM_TIMED_MEDIA_CHANGE, struct.pack("qQ", 0, 0))
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return int(struct.unpack("qQ", info)[0])
+
+
+def _media_generation_windows(device: str) -> int | None:
+    k = cast(ctypes.CDLL, kernel32)
+    handle = k.CreateFileW(f"\\\\.\\{device}", _GENERIC_READ,
+                            _FILE_SHARE_READ | _FILE_SHARE_WRITE, None,
+                            _OPEN_EXISTING, _FILE_ATTRIBUTE_NORMAL, None)
+    if _no_handle(handle):
+        return None
+    try:
+        # the optional output of IOCTL_STORAGE_CHECK_VERIFY: "how many times the
+        # media has changed since the driver started", filled on success only
+        count = ctypes.c_uint32(0)        # a ULONG, 4 bytes on Windows
+        returned = wintypes.DWORD()
+        ok = k.DeviceIoControl(handle, _IOCTL_STORAGE_CHECK_VERIFY, None, 0,
+                                ctypes.byref(count), ctypes.sizeof(count),
+                                ctypes.byref(returned), None)
+    finally:
+        k.CloseHandle(handle)
+    return int(count.value) if ok else None
+
+
+def media_generation(device: str) -> int | None:
+    """A number the OS changes whenever the drive's disc changes (#282): on Linux
+    the time of the last media change, on Windows a count of them. It moves even
+    when the tray was open too briefly for drive_status() to answer "no disc"
+    twice. None when it cannot be read (no disc, busy, an older kernel)."""
+    if WINDOWS:
+        return _media_generation_windows(device)
+    return _media_generation_linux(device) if LINUX else None
 
 
 def list_drives() -> list[str]:
