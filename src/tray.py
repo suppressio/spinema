@@ -124,7 +124,10 @@ class Tray:
         text = self.controller.options_text()
         new = tray_options.update(text, tray_options.apply(tray_options.parse(text), key))
         if new != text:
-            self.controller.write_options(new)
+            try:
+                self.controller.write_options(new)
+            except OSError as e:           # the menu shows the file as it still is
+                log.warning("cannot write %s: %s", self.controller.options, e)
         self.refresh()
 
     def refresh(self) -> None:
