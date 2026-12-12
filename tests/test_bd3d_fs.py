@@ -318,6 +318,55 @@ def test_watch_drive_sees_a_quick_swap(monkeypatch: pytest.MonkeyPatch, tmp_path
     assert recorder.reports[-1].state == "ready"
 
 
+def test_watch_drive_sees_a_swap_while_the_disc_is_opened(monkeypatch: pytest.MonkeyPatch,
+                                                          tmp_path: Path) -> None:
+    """#282, review: a swap while open_disc() still reads the old disc moves the
+    generation before it returns; the next poll must still see it as a change."""
+    generation = [100]
+    polls = iter([DriveStatus.DISC] * 3)
+    events: list[str] = []
+
+    class NoMoreStatusError(Exception):
+        pass
+
+    def status(device: str) -> DriveStatus:
+        try:
+            return next(polls)
+        except StopIteration:
+            raise NoMoreStatusError from None
+
+    def current(device: str) -> int | None:
+        return generation[0]
+
+    discs = iter(["Mad Max", "The Dark Knight Rises"])
+
+    def open_disc(device: str, langs: list[str] | None, *,
+                  lookup_enabled: bool = False) -> list[Source]:
+        movie = DiscSource(str(tmp_path / "d"))
+        movie.disc_name = next(discs)
+        events.append(f"open {movie.disc_name}")
+        generation[0] += 1           # swapped while the old disc was being read
+        return [movie]
+
+    class Lib:
+        def add(self, source: Source) -> list[FileEntry]:
+            return []
+
+        def remove(self, entries: Sequence[FileEntry]) -> None:
+            events.append("remove")
+
+    monkeypatch.setattr(bd3d_fs, "drive_status", status)
+    monkeypatch.setattr(bd3d_fs, "media_generation", current)
+    monkeypatch.setattr(bd3d_fs, "open_disc", open_disc)
+    fake_stop = FakeStop()
+    monkeypatch.setattr(bd3d_fs.time, "monotonic", lambda: fake_stop.now)
+    with pytest.raises(NoMoreStatusError):
+        bd3d_fs.watch_drive("/dev/sr0", Lib(), None, False,
+                            RecordingStatus(tmp_path / "status.json"),
+                            cast("threading.Event", fake_stop))
+    assert events[:3] == ["open Mad Max", "remove", "open The Dark Knight Rises"]
+
+
 def test_watch_drive_reports_a_retry(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """#250: a disc that fails once is reported as an error still being retried,
     then ready once the next attempt opens it."""

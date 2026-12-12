@@ -177,6 +177,9 @@ def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
             log.info("%s: %s", device, "disc inserted, opening it" if state == "empty"
                      else f"opening it again (attempt {attempts} of {OPEN_ATTEMPTS})")
             status_file.report(device, DriveReport("scanning"))
+            # read before the disc is opened: a swap while it is read must still
+            # show up as a change on the next poll (#282)
+            seen = media_generation(device)
             try:
                 found = open_disc(device, audio_langs, lookup_enabled=lookup_enabled)
                 with library_changing:
@@ -203,8 +206,6 @@ def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
             else:
                 # outside the try: a problem reporting is not a disc that failed to open
                 status_file.report(device, ready_report(found))
-            # read after the disc was opened: a change seen from here on is another disc
-            seen = media_generation(device)
         elif status == DriveStatus.UNKNOWN:
             log.debug("%s: drive status %s, ignored", device, status)
         stop.wait(3)
