@@ -46,6 +46,7 @@ The icon is the Spinema disc, drawn by the program itself:
 | Reading a disc | coloured disc, yellow dot |
 | Disc ready | coloured disc, green dot |
 | Error on a disc | coloured disc, red dot |
+| Options changed, Spinema not restarted yet | an orange badge with "!", top left, over any of the above |
 
 The tooltip shows the same line as the menu's headline: "Spinema is not
 running", the disc's title, "Reading the disc..." or the error.
@@ -57,19 +58,49 @@ running", the disc's title, "Reading the disc..." or the error.
 | headline | The disc's title, or the state above. Not clickable. |
 | Open on TheDiscDB / Contribute this disc to TheDiscDB | Opens the disc's page on TheDiscDB (see below). Only with a disc in the drive. |
 | Start Spinema / Stop Spinema | Starts Spinema through the tray, or stops the one the tray started. When Spinema was started by hand, the entry reads "Running (started elsewhere)" and cannot start a second copy. |
-| Restart Spinema | Stops and starts again; only for a Spinema the tray started. Useful after a change to the options file. |
+| Restart Spinema | Stops and starts again; only for a Spinema the tray started. After a change to the options it reads "! Restart (needed for the new options)". |
 | Eject disc | Asks the drive to eject the disc; while Spinema is still reading it, the drive can refuse. |
-| Options... | Opens `options.txt` (see below). |
+| Options | A submenu that sets the most used options (see below). |
 | Show output / Hide output | Opens and closes the log window (see below). |
 | Quit | Stops Spinema if the tray owns it, then closes the tray. |
 
+## The Options menu
+
+The Options submenu sets the most used Spinema options. Its entries and
+`options.txt` are the same thing: a choice in the menu rewrites that option's
+line in the file, and a line written by hand shows in the menu within a couple
+of seconds.
+
+| Entry | Option ([OPTIONS.md](OPTIONS.md)) |
+|---|---|
+| Samba share, DLNA share | `--share`; one of the two always stays on |
+| TheDiscDB lookup | `--lookup` |
+| Languages per file: One per file / All in one file / Both | `--audio-files` |
+| Audio languages | `--audio-lang` |
+| Subtitles | `--subs` |
+| Light copies, Heavy copies | `--light` / `--no-light`, `--heavy` |
+| Advanced options... | opens `options.txt` |
+
+The language lists are short on purpose: "All" (and "None" for subtitles), the
+system's language, English, the languages already chosen, and every language
+of the disc in the drive, including the ones not offered now. To get a
+language of a new disc, insert it, open the menu and tick it.
+
+A changed option applies when Spinema restarts: the icon shows the "!" badge
+and the restart entry says so until then. With Spinema stopped there is nothing
+to restart: the next start reads the file.
+
 ## The options file and the logs
 
-"Options..." opens `options.txt`, next to Spinema's own log (`~/.local/state/spinema/`
-on Linux, `%LOCALAPPDATA%\spinema\` on Windows). It holds Spinema options, one
-per line, applied when Spinema is (re)started from the tray; `--lookup` is
-there by default. A line Spinema refuses keeps it from starting: the reason is
-in `spinema-console.log`, in the same folder.
+"Advanced options..." opens `options.txt`, in the user's settings folder
+(`~/.config/spinema/` on Linux, `%APPDATA%\spinema\` on Windows). It holds
+Spinema options, one per line: the menu's ones and the rest, such as
+`--http-port` or `--encoder`. Comments (`#`) and the options the menu does not
+handle stay as they are; an option set back to its default from the menu is
+removed, together with a comment on its line. `--lookup` is there by default.
+A line Spinema refuses keeps it from starting: the reason is in
+`spinema-console.log`, next to Spinema's own log (`~/.local/state/spinema/` on
+Linux, `%LOCALAPPDATA%\spinema\` on Windows).
 
 "Show output" opens a small window with Spinema's log, the same files a person
 would open by hand. Closing the window only hides it.
