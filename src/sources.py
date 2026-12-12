@@ -779,28 +779,42 @@ def _play_all_order(titles: list[bluray.Title], items_by_playlist: dict[str, lis
     return None
 
 
-def _movie_title(path: str, disc: bluray.Disc, info: bluray.DiscInfo
+def _movie_title(path: str, disc: bluray.Disc, info: bluray.DiscInfo,
+                 audio_langs: list[str] | None = None
                  ) -> tuple[bluray.Title, list[PlayItem], bool]:
     """The movie on a Blu-ray: (title, its play items, 2D?). The longest title whose
-    clips all have an MVC dependent view when the disc is 3D, else the longest one."""
+    clips all have an MVC dependent view when the disc is 3D, else the longest one.
+    #280: among playlists with the same play items (region variants of one movie,
+    each listing only its market's audio tracks), the one that offers the most of
+    `audio_langs`, or of languages when every one is wanted (None)."""
     titles = sorted(disc.titles(), key=lambda t: -t.duration)
     if not titles:
         raise OSError(f"{path}: no title found")
-    longest: tuple[bluray.Title, list[PlayItem]] | None = None
+    readable: list[tuple[bluray.Title, list[PlayItem]]] = []
     for title in titles:
         try:
             items = parse_mpls(disc.read_file(f"BDMV/PLAYLIST/{title.playlist}.mpls"))
         except Exception as e:  # noqa: BLE001 — #65: malformed MPLS, as in all_on()
             log.warning("%s: playlist %s skipped: %s", path, title.playlist, e)
             continue
-        if info.has_3d and items and all(it.dep_clip for it in items):
-            return title, items, False
-        longest = longest or (title, items)
-        if not info.has_3d:
-            break
-    if longest is None:
+        readable.append((title, items))
+    if not readable:
         raise OSError(f"{path}: no readable title")
-    return *longest, True
+    in_3d = [(t, items) for t, items in readable
+             if info.has_3d and items and all(it.dep_clip for it in items)]
+    movie = (in_3d or readable)[0]
+
+    def content(items: list[PlayItem]) -> list[tuple[str, str, int, int]]:
+        return [(it.clip, it.dep_clip, it.in_time, it.out_time) for it in items]
+
+    def offered(items: list[PlayItem]) -> int:
+        # the first play item's tracks, the ones the source picks from
+        langs = {a.lang for a in items[0].audio} if items else set[str]()
+        return len(langs & set(audio_langs)) if audio_langs else len(langs)
+
+    variants = [r for r in readable if content(r[1]) == content(movie[1])]
+    title, items = max(variants, key=lambda r: offered(r[1]))    # the first on a tie
+    return title, items, not in_3d
 
 
 def _apply_uniform_lang_label(sources: Sequence[Source]) -> None:
@@ -1019,7 +1033,7 @@ class BlurayDiscSource(DiscSource):
                 self.two_d = not info.has_3d or not (items and all(it.dep_clip for it in items))
                 title = _title
             else:
-                title, items, self.two_d = _movie_title(path, disc, info)
+                title, items, self.two_d = _movie_title(path, disc, info, audio_langs)
             self.playlist: str = title.playlist
             self.items: list[PlayItem] = items
             self.clips: dict[str, tuple[Clip, Clip | None]] = {}
