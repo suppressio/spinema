@@ -37,6 +37,15 @@ def _entries(status: Status, owned: bool = False,
 
 # --- the status file --------------------------------------------------------
 
+def test_read_status_disc_languages(tmp_path: Path) -> None:
+    """#285: every language of the disc, for the Options menu; none in an older file."""
+    drive = _drive("ready", "Tron") | {"audio_langs": ["eng", "hun"], "sub_langs": ["ita", 3]}
+    path = _write(tmp_path / "status.json", drives={"/dev/sr0": drive, "/dev/sr1": _drive("empty")})
+    first, second = read_status(path, NOW).drives
+    assert (first.audio_langs, first.sub_langs) == (("eng", "hun"), ("ita",))
+    assert (second.audio_langs, second.sub_langs) == ((), ())
+
+
 def test_read_status_running(tmp_path: Path) -> None:
     path = _write(tmp_path / "status.json",
                   drives={"/dev/sr0": _drive("ready", "Tron", "ABC", "found")})
@@ -161,6 +170,24 @@ def test_menu_order_and_italian() -> None:
     assert [e.key for e in it] == ["title", "thediscdb", "-", "start_stop", "restart", "eject",
                                   "-", "options", "output", "-", "quit"]
     assert it[3].label == "Avvia Spinema"
+    assert it[7].label == "Opzioni avanzate..."
+
+
+def test_menu_with_the_options_submenu() -> None:
+    submenu = Entry("options_menu", "Options", children=(Entry("opt:lookup", "x"),))
+    entries = tray_model.menu(Status(running=False, drives=()), False, EN, (), options=submenu)
+    assert entries[7] == submenu
+
+
+@pytest.mark.parametrize(("owned", "pending", "label"), [
+    (True, True, "! Restart (needed for the new options)"),
+    (True, False, "Restart Spinema"),
+    (False, True, "Restart Spinema"),          # a Spinema not started by the tray
+])
+def test_menu_restart_needed(owned: bool, pending: bool, label: str) -> None:
+    entries = {e.key: e for e in tray_model.menu(Status(running=True, drives=()), owned, EN,
+                                                 (), pending=pending)}
+    assert entries["restart"].label == label
 
 
 def test_menu_output_shows_or_hides() -> None:
@@ -275,6 +302,25 @@ def test_start_creates_the_options_file_with_lookup(tmp_path: Path) -> None:
     assert started[0].kwargs["stdin"] == subprocess.PIPE
     assert started[0].kwargs["env"][tray_model.STOP_ON_EOF] == "1"
     assert controller.owned
+
+
+def test_started_with_the_options_file(tmp_path: Path) -> None:
+    """What Spinema was started with: the tray shows "!" once the file says otherwise."""
+    (tmp_path / "options.txt").write_text("--heavy\n", encoding="utf-8")
+    controller = _controller(tmp_path, [])
+    assert controller.started_with is None
+    controller.start()
+    assert controller.started_with == "--heavy\n"
+    assert controller.options_text() == "--heavy\n"
+    (tmp_path / "options.txt").unlink()
+    assert controller.options_text() == ""
+
+
+def test_options_file_line_ends_are_kept(tmp_path: Path) -> None:
+    controller = _controller(tmp_path, [])
+    controller.write_options("--heavy\r\n--lookup\r\n")
+    assert (tmp_path / "options.txt").read_bytes() == b"--heavy\r\n--lookup\r\n"
+    assert controller.options_text() == "--heavy\r\n--lookup\r\n"
 
 
 def test_start_keeps_the_users_options(tmp_path: Path) -> None:

@@ -53,3 +53,18 @@ def test_the_base_is_not_changed() -> None:
     tray_icon.render(base, "ready")
     tray_icon.render(base, "stopped")
     assert base.tobytes() == before
+
+
+def test_a_mark_when_a_restart_is_needed() -> None:
+    """#275: the options changed, the running Spinema does not have them yet: an
+    exclamation mark on an orange badge, top left, over any state."""
+    size = _base().size[0]
+    badge = (round(size * 0.08), round(size * 0.2))   # left of the mark, inside the badge
+    mark = (round(size * tray_icon.BADGE / 2), round(size * 0.12))  # the mark's stroke
+    for state in ("idle", "ready", "stopped"):
+        image = tray_icon.render(_base(), state, pending=True)  # pyright: ignore[reportArgumentType]
+        assert image.getpixel(badge)[:3] == tray_icon.ORANGE
+        assert image.getpixel(mark)[:3] == tray_icon.MARK
+        # the disc's dot is still there
+    assert _dot_pixel(tray_icon.render(_base(), "ready", pending=True))[:3] == tray_icon.GREEN
+    assert tray_icon.render(_base(), "idle", pending=False).tobytes() == _base().tobytes()

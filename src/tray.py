@@ -17,9 +17,11 @@ from typing import Any
 
 import osplatform
 import tray_icon
+import tray_options
 from status import FILE_NAME
 from tray_model import (
     Controller,
+    Entry,
     LogWindow,
     Status,
     bin_first_on_path,
@@ -66,6 +68,9 @@ class Tray:
         self.status = self.read()
         self.owned = False
         self.shown = False
+        self.system = tray_options.system_lang(locale.getlocale()[0])
+        self.options_text = self.controller.options_text()
+        self.pending: bool = False
         self.drives = tuple(osplatform.list_drives())
         self.done = threading.Event()
         self.base: Any = tray_icon.load()
@@ -80,26 +85,64 @@ class Tray:
 
     def items(self) -> list[Any]:
         """Rebuilt by pystray on every update_menu()."""
+        drive = current_drive(self.status)
+        options = tray_options.options_menu(
+            tray_options.parse(self.options_text), self.t, self.system,
+            drive.audio_langs if drive else (), drive.sub_langs if drive else ())
+        return [self.item(entry) for entry in
+                menu(self.status, self.controller.owned, self.t, self.drives,
+                     output_visible=self.window.visible, options=options,
+                     pending=self.pending)]
+
+    def item(self, entry: Entry) -> Any:  # noqa: ANN401  a pystray item
+        if entry.key == "-":
+            return self.pystray.Menu.SEPARATOR
+        if entry.children:
+            return self.pystray.MenuItem(
+                entry.label, self.pystray.Menu(*(self.item(c) for c in entry.children)),
+                enabled=entry.enabled)
+        mark = entry.checked
+
+        def checked(_item: Any) -> bool | None:  # noqa: ANN401  a pystray item
+            return mark
+
+        return self.pystray.MenuItem(
+            entry.label, self.action(entry.key), enabled=entry.enabled,
+            checked=None if mark is None else checked, radio=entry.radio)
+
+    def action(self, key: str) -> Any:  # noqa: ANN401  a callback for pystray
+        if key.startswith("opt:"):
+            return lambda: self.choose(key)
         actions = {"start_stop": self.start_stop, "eject": self.eject,
                    "thediscdb": self.thediscdb, "options": self.options,
                    "restart": self.restart, "output": self.output, "quit": self.quit}
-        return [self.pystray.Menu.SEPARATOR if entry.key == "-" else
-                self.pystray.MenuItem(entry.label, actions.get(entry.key, lambda: None),
-                                      enabled=entry.enabled)
-                for entry in menu(self.status, self.controller.owned, self.t, self.drives,
-                                  output_visible=self.window.visible)]
+        return actions.get(key, lambda: None)
+
+    def choose(self, key: str) -> None:
+        """An Options menu entry: its line rewritten in the options file."""
+        self.controller.ensure_options()
+        text = self.controller.options_text()
+        new = tray_options.update(text, tray_options.apply(tray_options.parse(text), key))
+        if new != text:
+            self.controller.write_options(new)
+        self.refresh()
 
     def refresh(self) -> None:
         """Only on a change: rebuilding an open menu makes the desktop redraw it (a
-        white flash on KDE) and lose the highlighted entry."""
+        white flash on KDE) and lose the highlighted entry. The options file is
+        read on every poll too, so a hand edit shows in the menu."""
         status, owned, shown = self.read(), self.controller.owned, self.window.visible
-        if (status, owned, shown) == (self.status, self.owned, self.shown):
+        text = self.controller.options_text()
+        started = self.controller.started_with
+        pending = owned and started is not None and tray_options.pending(started, text)
+        if (status, owned, shown, text, pending) == \
+                (self.status, self.owned, self.shown, self.options_text, self.pending):
             return
-        self.shown = shown
-        if status != self.status:
-            self.icon.icon = tray_icon.render(self.base, icon_state(status))
+        self.shown, self.options_text = shown, text
+        if status != self.status or pending != self.pending:
+            self.icon.icon = tray_icon.render(self.base, icon_state(status), pending)
             self.icon.title = tooltip(status, self.t)
-        self.status, self.owned = status, owned
+        self.status, self.owned, self.pending = status, owned, pending
         self.icon.update_menu()
 
     def watch(self) -> None:
