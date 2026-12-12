@@ -37,7 +37,7 @@ from builders import (
     vmg_ifo,
     vts_ifo,
 )
-from fakes import EPS, FakeBluray, FakeDvd, FakeVobs, mkv_probe, opener, pack
+from fakes import EPS, PGS, FakeBluray, FakeDvd, FakeVobs, mkv_probe, opener, pack
 from library import Library, VirtualFile
 from lookup import Role
 from sources import (
@@ -313,6 +313,60 @@ def test_bluray_longest_playlist_malformed(monkeypatch: pytest.MonkeyPatch, tmp_
     broken.add("BDMV/PLAYLIST/00070.mpls")              # nothing readable left
     with pytest.raises(OSError, match="no readable title"):
         bluray(monkeypatch, tmp_path, disc)
+
+
+@dataclass
+class RegionVariantsBluray(FakeBluray):
+    """#280 (The Dark Knight Rises): two playlists of the same movie, the same play
+    items on one clip that carries every audio track, each listing in its STN only
+    the tracks of its market. libbluray lists the Japanese one first."""
+    three_d: bool = False
+    name: str = "The Dark Knight Rises"
+    volume_id: str = "DARK_KNIGHT_RISES"
+
+    @override
+    def titles(self) -> list[Title]:
+        return [Title("00092", 10650.0), Title("00091", 10650.0)]
+
+    @override
+    def read_file(self, path: str) -> bytes:
+        stn = {"00091": [Stream(0x1100, "eng", 0x86), Stream(0x1105, "ita", 0x81),
+                         Stream(0x1104, "fre", 0x81)],
+               "00092": [Stream(0x1100, "eng", 0x86), Stream(0x1101, "eng", 0x81),
+                         Stream(0x1108, "jpn", 0x81)]}
+        name = path.rsplit("/", 1)[1][:5]
+        if path.startswith("BDMV/PLAYLIST/"):
+            return mpls([Item("00004", 0, 45_000 * 10650, stn[name], PGS)])
+        return clpi(3_000_000, EPS)
+
+
+@pytest.mark.parametrize(("langs", "playlist", "chosen"), [
+    (["ita"], "00091", ["ita"]),           # the playlist that offers the language asked for
+    (["jpn"], "00092", ["jpn"]),
+    (["eng"], "00092", ["eng"]),           # both offer it: libbluray's order, as before
+    (None, "00091", ["eng", "ita", "fra"]),  # all: the one with the most languages
+])
+def test_bluray_region_variants_requested_audio(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, langs: list[str] | None,
+        playlist: str, chosen: list[str]) -> None:
+    s = bluray(monkeypatch, tmp_path, RegionVariantsBluray(), langs)
+    assert (s.playlist, s.audio_langs) == (playlist, chosen)
+
+
+def test_bluray_variant_with_other_content_is_not_taken(monkeypatch: pytest.MonkeyPatch,
+                                                         tmp_path: Path) -> None:
+    """#280: only a playlist with the same play items is the same movie: an equally
+    long cut on another clip keeps the longest title's place, even with the language."""
+    read_file = RegionVariantsBluray.read_file
+
+    def read(self: RegionVariantsBluray, path: str) -> bytes:
+        if path == "BDMV/PLAYLIST/00091.mpls":
+            return mpls([Item("00005", 0, 45_000 * 10650, [Stream(0x1105, "ita", 0x81)], PGS)])
+        return read_file(self, path)
+
+    monkeypatch.setattr(RegionVariantsBluray, "read_file", read)
+    s = bluray(monkeypatch, tmp_path, RegionVariantsBluray(), ["ita"])
+    assert s.playlist == "00092"
 
 
 def test_bluray_no_title(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -699,10 +753,11 @@ def _movie(clip: str, minutes: int, langs: tuple[str, ...] = ("eng",)) -> Item:
     # Star Trek Into Darkness 3D: one relevant title, a short 2D trailer
     ({"00800": [_movie("00800", 132)], "00801": [_movie("00900", 2)]},
      {"00800": ["00801"]}, [("00800", 7920)]),
-    # Mad Max: Fury Road 3D: two playlists of the same clip, other audio languages
+    # Mad Max: Fury Road 3D: two playlists of the same clip, other audio languages;
+    # every language wanted: the one that offers the most (#280)
     ({"00098": [_movie("00098", 120, ("eng", "jpn"))],
       "00103": [_movie("00098", 120, ("eng", "ita", "spa"))]},
-     {"00098": ["00109"], "00103": ["00109"]}, [("00098", 7200)]),
+     {"00098": ["00109"], "00103": ["00109"]}, [("00103", 7200)]),
 ])
 def test_bluray_all_on_3d_movie(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
                                 playlists: dict[str, list[Item]],
