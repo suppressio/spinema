@@ -44,7 +44,14 @@ import osplatform
 from dlna import Dlna
 from langs import lang_list
 from library import HEAVY_DIR, LIGHT_DIR, MULTI_AUDIO_DIR, Library, Shelf
-from osplatform import DriveStatus, default_program_log, default_temp_dir, drive_status, list_drives
+from osplatform import (
+    DriveStatus,
+    default_program_log,
+    default_temp_dir,
+    drive_status,
+    list_drives,
+    media_generation,
+)
 from pipeline import ENCODERS, pick_encoder
 from sources import Source, UnsupportedDiscError, discover, dump_structure, open_disc
 from status import FILE_NAME, HEARTBEAT, STOP_ON_EOF, DriveReport, StatusFile
@@ -138,15 +145,31 @@ def ready_report(found: list[Source]) -> DriveReport:
 def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
                 lookup_enabled: bool, status_file: StatusFile, stop: threading.Event) -> None:
     """A movie appears when a disc is inserted and disappears when it is ejected;
-    the status file (#250) follows along."""
+    the status file (#250) follows along.
+
+    An eject is two "no disc" answers in a row, or (#282) a new media generation:
+    a swap with the tray open for a second or two gives one "no disc" at most,
+    then "not ready" while the new disc spins up, but the OS still counts it."""
     entries: list[FileEntry] = []
     state = "empty"                  # empty -> loaded / failed -> (eject) -> empty
     gone = attempts = 0
     retry_at = 0.0
+    seen: int | None = None          # the media generation of the disc opened
     status_file.report(device, DriveReport("empty"))
     while not stop.is_set():
         status = drive_status(device)
         gone = gone + 1 if status == DriveStatus.EMPTY else 0
+        generation = media_generation(device) if state != "empty" else None
+        changed = None not in (generation, seen) and generation != seen
+        if state != "empty" and (gone >= GONE_AFTER or changed):
+            log.info("%s: %s", device, "disc ejected" if gone >= GONE_AFTER
+                     else "disc changed")
+            with library_changing:
+                if stop.is_set():        # main() stops and drops every file itself
+                    return
+                library.remove(entries)
+            entries, state, attempts = [], "empty", 0
+            status_file.report(device, DriveReport("empty"))
         retry = (state == "failed" and attempts < OPEN_ATTEMPTS
                  and time.monotonic() >= retry_at)
         if status == DriveStatus.DISC and (state == "empty" or retry):
@@ -180,14 +203,8 @@ def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
             else:
                 # outside the try: a problem reporting is not a disc that failed to open
                 status_file.report(device, ready_report(found))
-        elif gone >= GONE_AFTER and state != "empty":
-            log.info("%s: disc ejected", device)
-            with library_changing:
-                if stop.is_set():        # main() stops and drops every file itself
-                    return
-                library.remove(entries)
-            entries, state, attempts = [], "empty", 0
-            status_file.report(device, DriveReport("empty"))
+            # read after the disc was opened: a change seen from here on is another disc
+            seen = media_generation(device)
         elif status == DriveStatus.UNKNOWN:
             log.debug("%s: drive status %s, ignored", device, status)
         stop.wait(3)
