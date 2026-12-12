@@ -36,11 +36,11 @@ END_TIMEOUT = 5        # then for terminate, then for kill
 
 OPTIONS_TEMPLATE = """\
 # Spinema options, one per line (spinema --help lists them all), for example:
-#   --audio-lang=ita,eng
-# Remove --lookup to stop asking TheDiscDB for names. Restart Spinema from the tray
-# to apply a change. A " #" after an option starts a comment. A line Spinema
-# refuses keeps it from starting: the reason is in spinema-console.log, next to
-# spinema.log.
+#   --http-port=8202
+# The tray's Options menu sets the common ones and writes them here too.
+# Restart Spinema from the tray to apply a change. A " #" after an option starts
+# a comment. A line Spinema refuses keeps it from starting: the reason is in
+# spinema-console.log, next to spinema.log.
 --lookup
 """
 
@@ -52,7 +52,15 @@ TEXTS: dict[str, dict[str, str]] = {
         "elsewhere": "Running (started elsewhere)", "eject": "Eject disc",
         "open_thediscdb": "Open on TheDiscDB",
         "contribute": "Contribute this disc to TheDiscDB",
-        "options": "Options...", "restart": "Restart Spinema", "output": "Show output",
+        "options_menu": "Options", "advanced": "Advanced options...",
+        "restart": "Restart Spinema", "output": "Show output",
+        "restart_needed": "! Restart (needed for the new options)",
+        "opt_samba": "Samba share", "opt_dlna": "DLNA share", "opt_lookup": "TheDiscDB lookup",
+        "opt_audio_files": "Languages per file", "opt_files_per-language": "One per file",
+        "opt_files_single": "All in one file", "opt_files_both": "Both",
+        "opt_audio_lang": "Audio languages", "opt_all_audio": "All",
+        "opt_subs": "Subtitles", "opt_all_subs": "All", "opt_none": "None",
+        "opt_light": "Light copies", "opt_heavy": "Heavy copies",
         "hide_output": "Hide output", "log_title": "output",
         "quit": "Quit",
     },
@@ -63,7 +71,16 @@ TEXTS: dict[str, dict[str, str]] = {
         "elsewhere": "Avviato altrove", "eject": "Espelli disco",
         "open_thediscdb": "Apri su TheDiscDB",
         "contribute": "Aggiungi questo disco a TheDiscDB",
-        "options": "Opzioni...", "restart": "Riavvia Spinema", "output": "Mostra output",
+        "options_menu": "Opzioni", "advanced": "Opzioni avanzate...",
+        "restart": "Riavvia Spinema", "output": "Mostra output",
+        "restart_needed": "! Riavvia (necessario per le nuove opzioni)",
+        "opt_samba": "Condivisione Samba", "opt_dlna": "Condivisione DLNA",
+        "opt_lookup": "Cerca su TheDiscDB",
+        "opt_audio_files": "Lingue per file", "opt_files_per-language": "Una per file",
+        "opt_files_single": "Tutte in un file", "opt_files_both": "Entrambi",
+        "opt_audio_lang": "Lingue audio", "opt_all_audio": "Tutte",
+        "opt_subs": "Sottotitoli", "opt_all_subs": "Tutti", "opt_none": "Nessuno",
+        "opt_light": "Copie Light", "opt_heavy": "Copie Heavy",
         "hide_output": "Nascondi output", "log_title": "output",
         "quit": "Esci",
     },
@@ -95,6 +112,8 @@ class Drive:
     content_hash: str | None
     lookup: str
     message: str | None
+    audio_langs: tuple[str, ...] = ()    # every language of the disc (#285)
+    sub_langs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -110,6 +129,12 @@ NOT_RUNNING = Status(running=False, drives=())
 
 def _text(value: object) -> str | None:
     return value if isinstance(value, str) else None
+
+
+def _texts(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(v for v in value if isinstance(v, str))  # pyright: ignore[reportUnknownVariableType]
 
 
 def read_status(path: Path, now: float | None = None) -> Status:
@@ -136,7 +161,9 @@ def read_status(path: Path, now: float | None = None) -> Status:
             drives.append(Drive(device, _text(report.get("state")) or "empty",
                                 _text(report.get("title")), _text(report.get("content_hash")),
                                 _text(report.get("lookup")) or "not_run",
-                                _text(report.get("message"))))
+                                _text(report.get("message")),
+                                _texts(report.get("audio_langs")),
+                                _texts(report.get("sub_langs"))))
     return Status(running=True, drives=tuple(drives))
 
 
@@ -166,9 +193,14 @@ def _headline(status: Status, t: dict[str, str]) -> str:
 
 @dataclass(frozen=True)
 class Entry:
+    """checked: a check mark (None: none); radio: shown as one of a choice;
+    children: a submenu."""
     key: str
     label: str
     enabled: bool = True
+    checked: bool | None = None
+    radio: bool = False
+    children: tuple["Entry", ...] = ()
 
 
 def eject_target(status: Status, drives: Sequence[str]) -> str | None:
@@ -185,10 +217,14 @@ SEPARATOR = Entry("-", "", enabled=False)
 
 
 def menu(status: Status, owned: bool, t: dict[str, str], drives: Sequence[str],
-         output_visible: bool = False) -> list[Entry]:
+         output_visible: bool = False, options: Entry | None = None,
+         pending: bool = False) -> list[Entry]:
     """The tray menu for this status; owned: the tray started this Spinema;
     drives: this machine's optical drives (osplatform.list_drives());
-    output_visible: the log window is open. Entries with key "-" are separators."""
+    output_visible: the log window is open; options: the Options submenu
+    (tray_options.options_menu), else only the entry that opens the file;
+    pending: the options file changed since the tray started Spinema.
+    Entries with key "-" are separators."""
     drive = current_drive(status) if status.running else None
     if owned:
         start_stop = Entry("start_stop", t["stop"])
@@ -203,10 +239,11 @@ def menu(status: Status, owned: bool, t: dict[str, str], drives: Sequence[str],
               enabled=drive is not None and bool(drive.content_hash)),
         SEPARATOR,
         start_stop,
-        Entry("restart", t["restart"], enabled=owned),
+        Entry("restart", t["restart_needed"] if owned and pending else t["restart"],
+              enabled=owned),
         Entry("eject", t["eject"], enabled=eject_target(status, drives) is not None),
         SEPARATOR,
-        Entry("options", t["options"]),
+        options or Entry("options", t["advanced"]),
         Entry("output", t["hide_output"] if output_visible else t["output"]),
         SEPARATOR,
         Entry("quit", t["quit"]),
@@ -273,6 +310,8 @@ class Controller:
         self._popen = popen
         self._status = status
         self._process: Process | None = None
+        # the options file as Spinema was started with it (None: never started)
+        self.started_with: str | None = None
 
     @property
     def owned(self) -> bool:
@@ -285,12 +324,28 @@ class Controller:
             self.options.parent.mkdir(parents=True, exist_ok=True)
             self.options.write_text(OPTIONS_TEMPLATE, encoding="utf-8")
 
+    def options_text(self) -> str:
+        """The options file now; empty when it is missing or unreadable."""
+        try:
+            with self.options.open(encoding="utf-8", newline="") as f:  # line ends kept
+                return f.read()
+        except (OSError, ValueError):
+            return ""
+
+    def write_options(self, text: str) -> None:
+        """The Options menu's change; line ends written as given (a Windows file
+        keeps its CRLF, a Linux one its LF)."""
+        self.options.parent.mkdir(parents=True, exist_ok=True)
+        with self.options.open("w", encoding="utf-8", newline="") as f:
+            f.write(text)
+
     def start(self, check_status: bool = True) -> None:
         """check_status: not when another Spinema is running (started by hand)."""
         with self._lock:
             if self.owned or (check_status and self._status().running):
                 return
             self.ensure_options()
+            self.started_with = self.options_text()
             self._close_errors()
             self.errors.parent.mkdir(parents=True, exist_ok=True)
             # its warnings and errors, rewritten on every start: one before its log
