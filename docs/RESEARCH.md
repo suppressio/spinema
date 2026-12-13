@@ -782,3 +782,21 @@ Limits: one macOS version (14, Intel) and the kernel backend only; a synthetic f
 - [osxfuse group: samba/smb share a osxfuse mount (2012–2014)](https://groups.google.com/g/osxfuse-group/c/lq_6yTpMOkw)
 - [Apple developer forums: binding on privileged ports on macOS](https://developer.apple.com/forums/thread/674179)
 - [mfusepy on GitHub](https://github.com/mxmlnkn/mfusepy)
+
+
+## macOS drive events: DiskArbitration
+
+> Recorded on 2026-12-13 for [#294](https://github.com/suppressio/spinema/issues/294) on the `macos-sonoma` virtual machine (macOS 14.8.9, Intel) with a **virtual USB optical drive** (QEMU CD-ROM) and a small UDF image: no real drive, no Blu-ray drive.
+
+A drive's disc is not a device until it is in: macOS creates `/dev/diskN` when a disc appears and removes it when it goes, and `diskutil`, `drutil` and `system_profiler` list nothing for an empty drive. So Spinema learns about discs from DiskArbitration (`DARegisterDiskAppearedCallback`, `DARegisterDiskDisappearedCallback`, through `ctypes`) and about empty drives from IOKit.
+
+| Observed (macOS 14.8.9) | Rests on |
+|---|---|
+| A disc appears as a disk with `DAMediaKind = IOCDMedia` (DVD: `IODVDMedia`, Blu-ray: `IOBDMedia`, the last two expected, not seen), `DAMediaWhole = 1`, `DAMediaRemovable = 1`; its partitions, hard disks and USB sticks (`IOMedia`) are other disks | verified for the CD kind |
+| `DADevicePath` of the disc is the IOKit path of the drive (`IOService:/…/IODVDServices`), the same string `IORegistryEntryGetPath` gives for the drive, which exists with no disc in it | verified |
+| `DiskArbitration` reports every disk already present when the callbacks are registered, then each change | verified |
+| `diskutil eject` (Spinema's eject) gives a `DISAPPEARED` with the description still readable; the disc coming back gives an `APPEARED` | verified |
+| A DVD drive is an `IODVDServices` and **not** an `IOCDServices`: one IOKit match per class (CD, DVD, BD) is needed | verified for DVD; BD is expected to be `IOBDServices`, not seen |
+| The virtual drive did not tell macOS when the host removed or swapped the image: no event, no change in `diskutil`. That is the emulation, not DiskArbitration | verified; so an eject or swap done by hand on a real drive is **untested** |
+
+The watcher wakes on these events and then asks `drive_status()` once, which reads what the events said; an event is believed at once (`gone_after = 1`), where a timer needs two "no disc" answers in a row. Each disc put in counts one more `media_generation()`, so a swap with no "gone" between is seen.

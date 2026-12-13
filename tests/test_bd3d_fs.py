@@ -1077,3 +1077,63 @@ def test_ready_report_lists_the_discs_languages(tmp_path: Path) -> None:
     assert (report.title, report.audio_langs, report.sub_langs) == \
         ("Tron", ("eng", "ita", "hun"), ("ita", "eng", "hun"))
     assert bd3d_fs.ready_report([]) == DriveReport("ready")
+
+
+class FakeEvents:
+    """A source of drive events (#294): wait() returns at once, and the watcher
+    is stopped after as many waits as the test wants."""
+    gone_after = 1
+
+    def __init__(self, stop: threading.Event, waits: int) -> None:
+        self.stop, self.left, self.closed = stop, waits, False
+
+    def wait(self) -> None:
+        self.left -= 1
+        if self.left <= 0:
+            self.stop.set()
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_watch_drive_waits_for_events_and_one_no_disc_is_an_eject(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """With events there is no timer: wait() is what the watcher sleeps in, an
+    answer of "no disc" is believed at once (the OS said so), the disc is opened
+    at the path disc_path() names, and the events are closed at the end."""
+    statuses = iter([DriveStatus.DISC, DriveStatus.DISC, DriveStatus.EMPTY, DriveStatus.EMPTY])
+    opened: list[str] = []
+    events: list[str] = []
+    stop = threading.Event()
+    fake = FakeEvents(stop, waits=4)
+
+    class Lib:
+        def add(self, source: Source) -> list[FileEntry]:
+            events.append("add")
+            return []
+
+        def remove(self, entries: Sequence[FileEntry]) -> None:
+            events.append("remove")
+
+    def open_disc(path: str, langs: list[str] | None, *,
+                  lookup_enabled: bool = False) -> list[Source]:
+        opened.append(path)
+        return [DiscSource(str(tmp_path / "d"))]
+
+    def status(device: str) -> DriveStatus:
+        return next(statuses)
+
+    def disc_path(device: str) -> str:
+        return "/dev/disk3"
+
+    def drive_events(device: str, stop: threading.Event) -> FakeEvents:
+        return fake
+
+    monkeypatch.setattr(bd3d_fs, "drive_status", status)
+    monkeypatch.setattr(bd3d_fs, "open_disc", open_disc)
+    monkeypatch.setattr(bd3d_fs, "disc_path", disc_path)
+    monkeypatch.setattr(bd3d_fs, "drive_events", drive_events)
+    bd3d_fs.watch_drive("DRIVE", Lib(), None, False, StatusFile(tmp_path / "s.json"), stop)
+    assert events == ["add", "remove"]            # the second EMPTY finds nothing to remove
+    assert opened == ["/dev/disk3"]
+    assert fake.left == 0 and fake.closed
