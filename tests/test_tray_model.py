@@ -307,7 +307,7 @@ def test_start_creates_the_options_file_with_lookup(tmp_path: Path) -> None:
 
 def test_started_with_the_options_file(tmp_path: Path) -> None:
     """What Spinema was started with: the tray shows "!" once the file says otherwise."""
-    (tmp_path / "options.txt").write_text("--heavy\n", encoding="utf-8")
+    (tmp_path / "options.txt").write_bytes(b"--heavy\n")   # LF on Windows too
     controller = _controller(tmp_path, [])
     assert controller.started_with is None
     controller.start()
