@@ -277,10 +277,10 @@ def test_a_raw_node_still_names_its_drive(mac: Path, monkeypatch: pytest.MonkeyP
     assert osplatform.disc_path("/dev/rdisk3") == "/dev/rdisk3"
 
 
-def test_disc_path_pairs_a_name_with_its_own_class(mac: Path,
-                                                   monkeypatch: pytest.MonkeyPatch) -> None:
-    """A disc swapped for a Blu-ray: the new class replaces the old one, and the
-    name and class come from one lock."""
+def test_disc_path_follows_a_swap_from_dvd_to_bluray(mac: Path,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """A disc swapped for a Blu-ray: the new class replaces the old one (a single
+    getter gives name and class; the race it closes is not tested)."""
     tracker = osplatform._OpticalDisks()
     monkeypatch.setattr(osplatform, "_optical_disks", tracker_of(tracker))
     tracker.appeared(disc("IODVDMedia", "disk3"))
