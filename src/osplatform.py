@@ -308,10 +308,12 @@ POLL_SECONDS = 3         # how often a platform without events asks the drive
 
 class DriveEvents(Protocol):
     """What wakes watch_drive(): wait() returns when the drive may have changed
-    (or `stop` was set), and the watcher then asks drive_status() once."""
+    (or `stop` was set), and the watcher then asks drive_status() once. A timeout
+    is for what the watcher itself has to do later (retrying a disc that failed
+    to open), not for looking at the drive: None waits for an event."""
     gone_after: int      # "no disc" answers in a row that mean an eject
 
-    def wait(self) -> None: ...
+    def wait(self, timeout: float | None = None) -> None: ...
 
     def close(self) -> None: ...
 
@@ -325,7 +327,7 @@ class _PollEvents:
     def __init__(self, stop: threading.Event) -> None:
         self._stop = stop
 
-    def wait(self) -> None:
+    def wait(self, timeout: float | None = None) -> None:  # noqa: ARG002  the timer looks every POLL_SECONDS anyway
         self._stop.wait(POLL_SECONDS)
 
     def close(self) -> None:
@@ -349,6 +351,7 @@ class _OpticalDisks:
         self._lock = threading.Lock()
         self._disc: dict[str, str] = {}              # drive -> BSD name ("disk3")
         self._generation: dict[str, int] = {}        # drive -> counts discs put in
+        self._seen: set[str] = set()                 # drives that ever held a disc
         self._count = 0
         self._subscribers: list[tuple[str, threading.Event]] = []
 
@@ -363,7 +366,8 @@ class _OpticalDisks:
         return drive, name
 
     def _wake(self, drive: str, name: str) -> list[threading.Event]:
-        return [event for key, event in self._subscribers if key in (drive, f"/dev/{name}")]
+        return [event for key, event in self._subscribers
+                if key in (drive, f"/dev/{name}", f"/dev/r{name}")]
 
     def appeared(self, description: Mapping[str, object]) -> None:
         found = self._whole_disc(description)
@@ -373,6 +377,7 @@ class _OpticalDisks:
         with self._lock:
             self._count += 1
             self._disc[drive], self._generation[drive] = name, self._count
+            self._seen.add(drive)
             wake = self._wake(drive, name)
         for event in wake:
             event.set()
@@ -383,8 +388,11 @@ class _OpticalDisks:
             return
         drive, name = found
         with self._lock:
-            self._disc.pop(drive, None)
-            self._generation.pop(drive, None)
+            # a disc that already left must not take the one that replaced it with it,
+            # if the two events come the other way round
+            if self._disc.get(drive) == name:
+                del self._disc[drive]
+                self._generation.pop(drive, None)
             wake = self._wake(drive, name)
         for event in wake:
             event.set()
@@ -406,6 +414,11 @@ class _OpticalDisks:
         with self._lock:
             drive = self._drive_of(key)
             return self._generation.get(drive) if drive else None
+
+    def knew(self, drive: str) -> bool:
+        """Whether the drive held a disc while we were looking."""
+        with self._lock:
+            return drive in self._seen
 
     def subscribe(self, key: str, event: threading.Event) -> None:
         with self._lock:
@@ -520,16 +533,24 @@ def _start_disk_arbitration(tracker: _OpticalDisks) -> None:
 
 
 _optical: _OpticalDisks | None = None
+_optical_error: OSError | None = None
 _optical_lock = threading.Lock()
 
 
 def _optical_disks() -> _OpticalDisks:
-    """The one tracker of this process, started at first use."""
-    global _optical  # noqa: PLW0603  one DiskArbitration session per program
+    """The one tracker of this process, started at first use. A start that failed
+    fails again the same way: no new thread and session for every later call."""
+    global _optical, _optical_error  # noqa: PLW0603  one DiskArbitration session per program
     with _optical_lock:
+        if _optical_error is not None:
+            raise _optical_error
         if _optical is None:
             tracker = _OpticalDisks()
-            _start_disk_arbitration(tracker)
+            try:
+                _start_disk_arbitration(tracker)
+            except OSError as e:
+                _optical_error = e
+                raise
             _optical = tracker
         return _optical
 
@@ -570,11 +591,13 @@ def _io_kit_drives() -> list[str]:
 
 
 def _drive_status_macos(device: str) -> DriveStatus:
-    if _optical_disks().disc(device):
+    tracker = _optical_disks()
+    if tracker.disc(device):
         return DriveStatus.DISC
-    # /dev/diskN: a disc that is not there now has gone; a drive named by its path
-    # is empty if it exists
-    if device.startswith("/dev/") or device in _io_kit_drives():
+    # /dev/diskN: a disc that is not there now has gone. A drive named by its path
+    # is empty if IOKit lists it, or if it held a disc and was unplugged with it
+    # in: that is an eject too.
+    if device.startswith("/dev/") or device in _io_kit_drives() or tracker.knew(device):
         return DriveStatus.EMPTY
     return DriveStatus.UNKNOWN
 
@@ -612,8 +635,8 @@ class _MacEvents:
         stop.wait()
         self._changed.set()
 
-    def wait(self) -> None:
-        self._changed.wait()
+    def wait(self, timeout: float | None = None) -> None:
+        self._changed.wait(timeout)
         self._changed.clear()
 
     def close(self) -> None:

@@ -193,6 +193,7 @@ def _watch_drive_changes(device: str, library: Shelf, audio_langs: list[str] | N
                  and time.monotonic() >= retry_at)
         if status == DriveStatus.DISC and (state == "empty" or retry):
             attempts += 1
+            opened_at = disc_path(device)    # once: the disc may be gone before the error
             log.info("%s: %s", device, "disc inserted, opening it" if state == "empty"
                      else f"opening it again (attempt {attempts} of {OPEN_ATTEMPTS})")
             status_file.report(device, DriveReport("scanning"))
@@ -200,7 +201,7 @@ def _watch_drive_changes(device: str, library: Shelf, audio_langs: list[str] | N
             # show up as a change on the next poll (#282)
             seen = media_generation(device)
             try:
-                found = open_disc(disc_path(device), audio_langs, lookup_enabled=lookup_enabled)
+                found = open_disc(opened_at, audio_langs, lookup_enabled=lookup_enabled)
                 with library_changing:
                     if stop.is_set():    # stopped while the disc was read: main() is
                         return           # tearing the library down, add nothing to it
@@ -211,7 +212,7 @@ def _watch_drive_changes(device: str, library: Shelf, audio_langs: list[str] | N
             # program; a few more attempts, then it waits for the disc to be ejected
             except Exception as e:  # noqa: BLE001
                 # pathless (AACS) and path-bearing ("no title found", CSS) errors alike
-                reason = str(e).removeprefix(f"{disc_path(device)}: ")
+                reason = str(e).removeprefix(f"{opened_at}: ")
                 log.info("%s: %s", device, reason)
                 if isinstance(e, UnsupportedDiscError):
                     # a definitive rejection (e.g. BD+ this program cannot decrypt), not a
@@ -227,7 +228,10 @@ def _watch_drive_changes(device: str, library: Shelf, audio_langs: list[str] | N
                 status_file.report(device, ready_report(found))
         elif status == DriveStatus.UNKNOWN:
             log.debug("%s: drive status %s, ignored", device, status)
-        events.wait()
+        # an event wakes it for a change; the only thing it must do by itself is
+        # another attempt at a disc that failed to open, once RETRY_AFTER is over
+        retrying = state == "failed" and attempts < OPEN_ATTEMPTS
+        events.wait(max(0.0, retry_at - time.monotonic()) if retrying else None)
 
 
 def status_heartbeat(status_file: StatusFile, stop: threading.Event) -> None:
