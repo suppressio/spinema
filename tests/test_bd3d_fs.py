@@ -1086,8 +1086,10 @@ class FakeEvents:
 
     def __init__(self, stop: threading.Event, waits: int) -> None:
         self.stop, self.left, self.closed = stop, waits, False
+        self.timeouts: list[float | None] = []
 
-    def wait(self) -> None:
+    def wait(self, timeout: float | None = None) -> None:
+        self.timeouts.append(timeout)
         self.left -= 1
         if self.left <= 0:
             self.stop.set()
@@ -1137,3 +1139,52 @@ def test_watch_drive_waits_for_events_and_one_no_disc_is_an_eject(
     assert events == ["add", "remove"]            # the second EMPTY finds nothing to remove
     assert opened == ["/dev/disk3"]
     assert fake.left == 0 and fake.closed
+
+
+def test_watch_drive_retries_a_failed_disc_with_events_too(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """With events nothing wakes the watcher while a disc that failed to open
+    stays in: the wait must carry the time of the next attempt, or it never comes."""
+    stop = threading.Event()
+    fake = FakeEvents(stop, waits=3)
+    attempts = iter([OSError("not ready"), None])
+    events: list[str] = []
+    paths: list[str] = []
+
+    class Lib:
+        def add(self, source: Source) -> list[FileEntry]:
+            events.append("add")
+            return []
+
+        def remove(self, entries: Sequence[FileEntry]) -> None:
+            events.append("remove")
+
+    def open_disc(path: str, langs: list[str] | None, *,
+                  lookup_enabled: bool = False) -> list[Source]:
+        item = next(attempts)
+        if item is not None:
+            raise item
+        return [DiscSource(str(tmp_path / "d"))]
+
+    def disc_path(device: str) -> str:
+        paths.append(device)
+        return "/dev/disk3"
+
+    def status(device: str) -> DriveStatus:
+        return DriveStatus.DISC
+
+    def drive_events(device: str, s: threading.Event) -> FakeEvents:
+        return fake
+
+    clock = iter([100.0, 100.0, 130.0, 131.0, 131.0, 131.0])
+    monkeypatch.setattr(bd3d_fs.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(bd3d_fs, "RETRY_AFTER", 30)
+    monkeypatch.setattr(bd3d_fs, "drive_status", status)
+    monkeypatch.setattr(bd3d_fs, "open_disc", open_disc)
+    monkeypatch.setattr(bd3d_fs, "disc_path", disc_path)
+    monkeypatch.setattr(bd3d_fs, "drive_events", drive_events)
+    bd3d_fs.watch_drive("DRIVE", Lib(), None, False, StatusFile(tmp_path / "s.json"), stop)
+    assert events == ["add"]                       # the retry happened and opened it
+    assert fake.timeouts[0] == pytest.approx(30.0)  # waiting for the retry, not forever
+    assert fake.timeouts[1] is None                 # loaded: only events wake it now
+    assert paths.count("DRIVE") == 2                # the path is asked once per attempt

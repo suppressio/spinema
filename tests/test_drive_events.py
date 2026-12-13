@@ -2,9 +2,10 @@
 every few seconds. The macOS side is exercised here on any host: DiskArbitration
 is replaced by calls to the tracker the real callbacks feed, with descriptions
 shaped like the ones DiskArbitration gave on macOS 14 for a USB optical drive
-(recorded in docs/RESEARCH.md, "Drive events on macOS")."""
+(recorded in docs/RESEARCH.md, "macOS drive events: DiskArbitration")."""
 import subprocess
 import threading
+import time
 from typing import Any
 
 import pytest
@@ -208,7 +209,7 @@ def test_without_events_the_wait_is_the_old_poll(monkeypatch: pytest.MonkeyPatch
     stop = RecordingStop()
     events = osplatform.drive_events("/dev/sr0", stop)  # pyright: ignore[reportArgumentType]
     events.wait()
-    events.wait()
+    events.wait(30.0)                      # a retry due in 30 s: the 3 s timer looks anyway
     events.close()
     assert stop.waits == [osplatform.POLL_SECONDS] * 2
     assert osplatform.POLL_SECONDS == 3
@@ -259,3 +260,66 @@ def test_closing_the_events_stops_listening(mac: osplatform._OpticalDisks) -> No
     events.close()
     mac.appeared(disc())
     assert mac.subscribers() == 0
+
+
+def test_a_late_disappeared_does_not_remove_the_disc_that_replaced_it() -> None:
+    """A swap whose events arrive the other way round: the new disc must stay."""
+    tracker = osplatform._OpticalDisks()
+    woken = threading.Event()
+    tracker.subscribe(DRIVE, woken)
+    tracker.appeared(disc("disk3"))
+    tracker.appeared(disc("disk4"))
+    woken.clear()
+    tracker.disappeared(disc("disk3"))
+    assert tracker.disc(DRIVE) == "disk4"
+    assert tracker.generation(DRIVE) is not None
+    assert woken.is_set()                 # the watcher looks again, and finds the disc
+
+
+def test_a_raw_node_is_woken_too() -> None:
+    tracker = osplatform._OpticalDisks()
+    woken = threading.Event()
+    tracker.subscribe("/dev/rdisk3", woken)
+    tracker.appeared(disc("disk3"))
+    assert woken.is_set()
+
+
+def test_macos_a_drive_that_held_a_disc_is_empty_not_unknown_once_unplugged(
+        mac: osplatform._OpticalDisks, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unplugged with a disc in: DiskArbitration says the disc is gone, and IOKit
+    no longer lists the drive. The watcher must still see an eject."""
+    mac.appeared(disc())
+    def nothing() -> list[str]:
+        return []
+
+    monkeypatch.setattr(osplatform, "_io_kit_drives", nothing)
+    mac.disappeared(disc())
+    assert osplatform.drive_status(DRIVE) == DriveStatus.EMPTY
+
+
+def test_macos_a_failed_start_is_not_retried_by_every_call(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    starts: list[int] = []
+
+    def start(tracker: osplatform._OpticalDisks) -> None:
+        starts.append(1)
+        raise OSError("no DiskArbitration")
+
+    monkeypatch.setattr(osplatform, "_optical", None)
+    monkeypatch.setattr(osplatform, "_optical_error", None)
+    monkeypatch.setattr(osplatform, "_start_disk_arbitration", start)
+    for _ in range(3):
+        with pytest.raises(OSError, match="no DiskArbitration"):
+            osplatform._optical_disks()
+    assert starts == [1]
+
+
+def test_macos_the_wait_can_have_a_timeout(mac: osplatform._OpticalDisks) -> None:
+    stop = threading.Event()
+    events = osplatform.drive_events(DRIVE, stop)
+    events.wait()
+    started = time.monotonic()
+    events.wait(0.2)                      # nothing happens: it comes back by itself
+    assert 0.15 < time.monotonic() - started < 3
+    stop.set()
+    events.close()
