@@ -23,7 +23,7 @@ import struct
 import subprocess
 import sys
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from ctypes import wintypes
 from enum import Enum, auto
 from pathlib import Path
@@ -352,18 +352,20 @@ class _OpticalDisks:
         self._disc: dict[str, str] = {}              # drive -> BSD name ("disk3")
         self._generation: dict[str, int] = {}        # drive -> counts discs put in
         self._seen: set[str] = set()                 # drives that ever held a disc
+        self._kind: dict[str, str] = {}              # drive -> "IODVDMedia"...
         self._count = 0
         self._subscribers: list[tuple[str, threading.Event]] = []
 
     @staticmethod
-    def _whole_disc(description: Mapping[str, object]) -> tuple[str, str] | None:
+    def _whole_disc(description: Mapping[str, object]) -> tuple[str, str, str] | None:
         name, drive = description.get("DAMediaBSDName"), description.get("DADevicePath")
-        if (description.get("DAMediaKind") not in _OPTICAL_MEDIA
+        kind = description.get("DAMediaKind")
+        if (not isinstance(kind, str) or kind not in _OPTICAL_MEDIA
                 or description.get("DAMediaWhole") is not True
                 or not isinstance(name, str) or not isinstance(drive, str)
                 or not name or not drive):
             return None
-        return drive, name
+        return drive, name, kind
 
     def _wake(self, drive: str, name: str) -> list[threading.Event]:
         return [event for key, event in self._subscribers
@@ -373,10 +375,11 @@ class _OpticalDisks:
         found = self._whole_disc(description)
         if found is None:
             return
-        drive, name = found
+        drive, name, kind = found
         with self._lock:
             self._count += 1
             self._disc[drive], self._generation[drive] = name, self._count
+            self._kind[drive] = kind
             self._seen.add(drive)
             wake = self._wake(drive, name)
         for event in wake:
@@ -386,13 +389,14 @@ class _OpticalDisks:
         found = self._whole_disc(description)
         if found is None:
             return
-        drive, name = found
+        drive, name, _kind = found
         with self._lock:
             # a disc that already left must not take the one that replaced it with it,
             # if the two events come the other way round
             if self._disc.get(drive) == name:
                 del self._disc[drive]
                 self._generation.pop(drive, None)
+                self._kind.pop(drive, None)
             wake = self._wake(drive, name)
         for event in wake:
             event.set()
@@ -409,6 +413,12 @@ class _OpticalDisks:
         with self._lock:
             drive = self._drive_of(key)
             return self._disc.get(drive) if drive else None
+
+    def kind(self, key: str) -> str | None:
+        """What the disc in a drive is: IOCDMedia, IODVDMedia or IOBDMedia."""
+        with self._lock:
+            drive = self._drive_of(key)
+            return self._kind.get(drive) if drive else None
 
     def generation(self, key: str) -> int | None:
         with self._lock:
@@ -603,9 +613,10 @@ def _drive_status_macos(device: str) -> DriveStatus:
 
 
 def _eject_macos(device: str) -> bool:
-    node = disc_path(device)
-    if not node.startswith("/dev/"):
+    name = _optical_disks().disc(device)
+    if name is None:
         return False                    # no disc in the drive: nothing to eject
+    node = f"/dev/{name}"               # the block device, not the raw one
     try:
         done = subprocess.run(["diskutil", "eject", node], capture_output=True, text=True,
                               check=False, timeout=60)
@@ -655,8 +666,14 @@ def disc_path(device: str) -> str:
     """Where to open the disc that is in a drive: the device itself, but on
     macOS, where a drive is named by its IOKit path, the /dev/diskN of the disc."""
     if MACOS and not device.startswith("/dev/"):
-        node = _optical_disks().disc(device)
-        return f"/dev/{node}" if node else device
+        tracker = _optical_disks()
+        node = tracker.disc(device)
+        if node is None:
+            return device
+        # a DVD through the raw device, faster (libdvdread, libdvdcss); a Blu-ray
+        # through libbluray, which reads the block device
+        raw = "r" if tracker.kind(device) == "IODVDMedia" else ""
+        return f"/dev/{raw}{node}"
     return device
 
 
@@ -704,6 +721,8 @@ _WINDOWS_COMPANIONS: dict[str, tuple[tuple[str, bool], ...]] = {
 # add_dll_directory's handles: the folder leaves the search path when one is
 # garbage-collected, so they are kept for the whole process
 _dll_directories: dict[str, object] = {}
+
+_HOMEBREW_LIB_DIRS = ("/opt/homebrew/lib", "/usr/local/lib")   # Apple Silicon, Intel
 _makemkv_loaded: set[Path] = set()
 
 
@@ -727,9 +746,26 @@ def _windows_install_dir() -> Path:
     return Path(program_files) / "Spinema"
 
 
+def _mac_makemkv_folders() -> tuple[Path, ...]:
+    """Where MakeMKV.app keeps libmmbd: the system's Applications folder, then the user's."""
+    bundle = Path("MakeMKV.app") / "Contents" / "lib"
+    return (Path("/Applications") / bundle, Path.home() / "Applications" / bundle)
+
+
+# The macOS bundle has no libmmbd.dylib: libmmbd_new.dylib (x86_64 and arm64, macOS
+# 10.10 and later) and libmmbd_old.dylib (i386 and x86_64, 10.7 and later), both
+# with the install name "libmmbd.dylib" (MakeMKV 2.1.0, seen on macOS 14). Only
+# the new one runs on Apple Silicon, so it goes first.
+_MAKEMKV_MAC_FILES = ("libmmbd_new.dylib", "libmmbd_old.dylib")
+
+
 def _makemkv_library() -> Path | None:
-    """MakeMKV's libmmbd64.dll on Windows, in MakeMKV's own folder: it is
-    proprietary, so it is never shipped with Spinema. None if not installed."""
+    """MakeMKV's libmmbd on Windows (libmmbd64.dll, in MakeMKV's own folder) and
+    on macOS (in MakeMKV.app): it is proprietary, so it is never shipped with
+    Spinema. None if not installed."""
+    if MACOS:
+        return next((folder / name for folder in _mac_makemkv_folders()
+                     for name in _MAKEMKV_MAC_FILES if (folder / name).exists()), None)
     if not WINDOWS:
         return None
     folders = [os.environ.get("PROGRAMFILES(X86)") or "C:\\Program Files (x86)",
@@ -742,12 +778,14 @@ def _makemkv_library() -> Path | None:
 
 
 def load_makemkv() -> None:
-    """Windows: load MakeMKV's libmmbd64.dll, for the attempt that decrypts with
-    MakeMKV. libbluray falls back to it by module name when libaacs cannot
-    decrypt (aacs.c); LIBAACS_PATH set from here would not reach it (libbluray's
-    msvcrt does not see what Python's ucrt sets). Not loaded before that attempt,
-    so a disc libaacs opens never touches MakeMKV, and the log names the right
-    backend. Elsewhere libbluray finds libmmbd by itself."""
+    """Windows and macOS: load MakeMKV's libmmbd, for the attempt that decrypts
+    with MakeMKV. libbluray falls back to it by module name when libaacs cannot
+    decrypt (aacs.c). On Windows LIBAACS_PATH set from here would not reach it
+    (libbluray's msvcrt does not see what Python's ucrt sets); on macOS the file
+    is not in a place dlopen searches, and loading it by its full path makes
+    dlopen("libmmbd.dylib"), its install name, find it (seen on macOS 14). Not
+    loaded before that attempt, so a disc libaacs opens never touches MakeMKV,
+    and the log names the right backend. On Linux libbluray finds libmmbd by itself."""
     path = _makemkv_library()
     if path is None or path in _makemkv_loaded:
         return
@@ -799,6 +837,11 @@ def load_library(name: str, advice: str) -> ctypes.CDLL:
         candidates = [*_names(name), ctypes.util.find_library(name)]
     else:
         candidates = [ctypes.util.find_library(name), *_names(name)]
+        if MACOS:
+            if name == "bluray" and os.environ.get("LIBAACS_PATH") == "libmmbd":
+                load_makemkv()  # a pipeline subprocess started for a disc MakeMKV opened
+            # find_library does not look in Homebrew's folder on Apple Silicon
+            candidates += [f"{folder}/{n}" for folder in _HOMEBREW_LIB_DIRS for n in _names(name)]
     for candidate in filter(None, candidates):
         try:
             return ctypes.CDLL(candidate)
@@ -807,11 +850,45 @@ def load_library(name: str, advice: str) -> ctypes.CDLL:
     raise OSError(f"lib{name} not found ({advice})")
 
 
+_FALLBACK = "DYLD_FALLBACK_LIBRARY_PATH"
+_RELAUNCHED = "SPINEMA_RELAUNCHED"
+
+
+def mac_fallback_library_path(environ: Mapping[str, str], home: Path,
+                              isdir: Callable[[str], bool]) -> str | None:
+    """The DYLD_FALLBACK_LIBRARY_PATH that lets libbluray and libdvdread find
+    libaacs, libbdplus and libdvdcss in Homebrew's folder on Apple Silicon:
+    /opt/homebrew/lib is not on dyld's default list. None when there is nothing
+    to add (no Homebrew there, or it is on the list already). The variable
+    replaces dyld's default ($HOME/lib:/usr/local/lib:/usr/lib), so the defaults
+    are written out when the user set none."""
+    homebrew = _HOMEBREW_LIB_DIRS[0]
+    current = environ.get(_FALLBACK)
+    if not isdir(homebrew) or homebrew in (current or "").split(":"):
+        return None
+    return f"{homebrew}:{current or f'{home}/lib:/usr/local/lib:/usr/lib'}"
+
+
+def relaunch_with_library_path() -> None:
+    """macOS: start this program again, once, with DYLD_FALLBACK_LIBRARY_PATH
+    set (mac_fallback_library_path). dyld reads the variable when the process
+    starts: set from Python later it does nothing (seen on macOS 14), and a
+    library with an absolute install name, as Homebrew's, is not found by its
+    short name even when loaded (same check). The pipeline processes inherit it."""
+    if not MACOS or os.environ.get(_RELAUNCHED):
+        return
+    value = mac_fallback_library_path(os.environ, Path.home(), os.path.isdir)
+    if value is None:
+        return
+    os.execve(sys.executable, [sys.executable, *sys.argv],  # noqa: S606 (our own interpreter and arguments)
+              {**os.environ, _FALLBACK: value, _RELAUNCHED: "1"})
+
+
 def has_library(name: str) -> bool:
     """Whether a shared library is installed, without loading it: libmmbd
     (MakeMKV) is picked as a decryption backend only when present, since it is
     optional and proprietary."""
-    if WINDOWS and name == "mmbd":
+    if (WINDOWS or MACOS) and name == "mmbd":
         return _makemkv_library() is not None
     if ctypes.util.find_library(name):
         return True

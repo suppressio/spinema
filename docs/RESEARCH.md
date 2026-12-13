@@ -800,3 +800,30 @@ A drive's disc is not a device until it is in: macOS creates `/dev/diskN` when a
 | The virtual drive did not tell macOS when the host removed or swapped the image: no event, no change in `diskutil`. That is the emulation, not DiskArbitration | verified; so an eject or swap done by hand on a real drive is **untested** |
 
 The watcher wakes on these events and then asks `drive_status()` once, which reads what the events said; an event is believed at once (`gone_after = 1`), where a timer needs two "no disc" answers in a row. Each disc put in counts one more `media_generation()`, so a swap with no "gone" between is seen.
+
+
+## macOS disc libraries: MakeMKV, Homebrew, raw device
+
+> Recorded on 2026-12-13 for [#295](https://github.com/suppressio/spinema/issues/295) on the `macos-sonoma` virtual machine (macOS 14.8.9, Intel, Python 3.9 from the Command Line Tools), with MakeMKV 2.1.0 for macOS and a virtual DVD.
+
+| Observed (macOS 14.8.9) | Rests on |
+|---|---|
+| The MakeMKV 2.1.0 disk image holds `MakeMKV.app/Contents/lib/libmmbd_new.dylib` (x86_64 and arm64, macOS 10.10 and later) and `libmmbd_old.dylib` (i386 and x86_64, 10.7 and later). There is **no** `libmmbd.dylib`; both files have the install name `libmmbd.dylib` and export the `aacs_*` and `bdplus_*` functions of libaacs and libbdplus | verified (`lipo`, `otool`, `nm`) |
+| `dlopen("libmmbd.dylib")` fails until `libmmbd_new.dylib` is loaded by its full path; after that the short name resolves. This is what libbluray does when libaacs has no key (`dlopen("libmmbd.dylib")`), so `load_makemkv()` loads the bundle file first, as it does on Windows | verified (`ctypes.CDLL`); that libbluray's own `dlopen` then succeeds is inferred from the same call |
+| Only `libmmbd_new` runs on Apple Silicon (it has an arm64 slice); `libmmbd_old` is the fallback for Intel Macs older than 10.10 | inferred from `lipo -info` |
+| `DYLD_FALLBACK_LIBRARY_PATH` set from Python with `os.environ` after the process started does **not** change what `dlopen` finds; set before the process starts (`VAR=… python3 …`) it does | verified |
+| A library loaded by its absolute path is not found afterwards by a different short name; only a file whose install name is that short name resolves, so Homebrew's `libaacs.0.dylib` cannot be preloaded under another name | verified |
+| `/opt/homebrew/lib` (Apple Silicon Homebrew) is not on dyld's default fallback list (`$HOME/lib:/usr/local/lib:/usr/lib`), and `ctypes.util.find_library` does not search it | dyld's default list: Apple `dyld(1)`, not run here; `/opt/homebrew/lib` absent from `find_library`: inferred from its search list; the VM is Intel, so no Apple Silicon Homebrew was seen |
+| A DVD in the virtual drive is `DAMediaKind = IODVDMedia` with BSD name `disk3`; its raw device is `/dev/rdisk3` | verified (the kind and the name); that `/dev/rdisk3` reads faster with libdvdread is the usual advice, not measured here |
+
+What the code does with it:
+
+- **MakeMKV**: `_makemkv_library()` looks in `/Applications/MakeMKV.app/Contents/lib` and `~/Applications/MakeMKV.app/Contents/lib` for `libmmbd_new.dylib`, then `libmmbd_old.dylib`. `has_library("mmbd")` is that lookup, and `load_makemkv()` loads the file before libbluray's MakeMKV attempt, so a disc libaacs opens never touches MakeMKV.
+- **Homebrew**: `load_library` also tries `/opt/homebrew/lib/` and `/usr/local/lib/` by full path. Libraries that libbluray and libdvdread load by themselves (libaacs, libbdplus, libdvdcss) need dyld to search that folder, and dyld reads its variable only at start: `relaunch_with_library_path()` starts the program again once with `DYLD_FALLBACK_LIBRARY_PATH` = `/opt/homebrew/lib` + dyld's own defaults + what the user had set (the variable *replaces* the defaults, so they are written out). The pipeline processes inherit it. A marker variable, `SPINEMA_RELAUNCHED`, stops a second restart.
+- **DVD**: `disc_path()` gives `/dev/rdiskN` for a DVD and `/dev/diskN` for a Blu-ray. `eject()` keeps the block device (`diskutil eject`).
+
+### Gaps
+
+- libaacs and libdvdcss from Homebrew, and the decryption of a real disc, were not run: the VM has no Homebrew and no real disc. Left to [#297](https://github.com/suppressio/spinema/issues/297).
+- libmmbd on Apple Silicon: only the file's architectures were read.
+- Whether MakeMKV's Mac library needs the MakeMKV app to be registered (a beta key) to decrypt: the Linux and Windows libraries do, and the same is expected here (unverified; the key is the user's).

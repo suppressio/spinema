@@ -800,3 +800,30 @@ Il disco di un lettore non è un dispositivo finché non è dentro: macOS crea `
 | Il lettore virtuale non ha detto a macOS quando l'host toglieva o cambiava l'immagine: nessun evento, nessun cambio in `diskutil`. È l'emulazione, non DiskArbitration | verificato; quindi un'espulsione o uno scambio fatti a mano su un lettore vero sono **non provati** |
 
 Il controllo si sveglia su questi eventi e poi chiede una volta `drive_status()`, che legge quanto hanno detto gli eventi; un evento è creduto subito (`gone_after = 1`), mentre con un timer servono due risposte «nessun disco» di fila. Ogni disco inserito fa salire di uno `media_generation()`, quindi uno scambio senza un «via» in mezzo si vede.
+
+
+## Librerie dei dischi su macOS: MakeMKV, Homebrew, dispositivo raw
+
+> Registrato il 2026-12-13 per [#295](https://github.com/suppressio/spinema/issues/295) sulla macchina virtuale `macos-sonoma` (macOS 14.8.9, Intel, Python 3.9 dei Command Line Tools), con MakeMKV 2.1.0 per macOS e un DVD virtuale.
+
+| Osservato (macOS 14.8.9) | Si basa su |
+|---|---|
+| L'immagine disco di MakeMKV 2.1.0 contiene `MakeMKV.app/Contents/lib/libmmbd_new.dylib` (x86_64 e arm64, macOS 10.10 e successivi) e `libmmbd_old.dylib` (i386 e x86_64, 10.7 e successivi). **Non** c'è `libmmbd.dylib`; entrambi i file hanno come install name `libmmbd.dylib` ed esportano le funzioni `aacs_*` e `bdplus_*` di libaacs e libbdplus | verificato (`lipo`, `otool`, `nm`) |
+| `dlopen("libmmbd.dylib")` fallisce finché `libmmbd_new.dylib` non è caricata col percorso completo; dopo, il nome corto si risolve. È ciò che fa libbluray quando libaacs non ha la chiave (`dlopen("libmmbd.dylib")`), perciò `load_makemkv()` carica prima il file del bundle, come su Windows | verificato (`ctypes.CDLL`); che il `dlopen` di libbluray riesca poi è dedotto dalla stessa chiamata |
+| Solo `libmmbd_new` gira su Apple Silicon (ha una slice arm64); `libmmbd_old` è il ripiego per i Mac Intel più vecchi di 10.10 | dedotto da `lipo -info` |
+| `DYLD_FALLBACK_LIBRARY_PATH` impostata da Python con `os.environ` dopo l'avvio del processo **non** cambia ciò che `dlopen` trova; impostata prima dell'avvio (`VAR=… python3 …`) sì | verificato |
+| Una libreria caricata col percorso assoluto non viene poi trovata con un altro nome corto; si risolve solo un file il cui install name è quel nome corto, quindi `libaacs.0.dylib` di Homebrew non si può precaricare con un altro nome | verificato |
+| `/opt/homebrew/lib` (Homebrew su Apple Silicon) non è nell'elenco di fallback predefinito di dyld (`$HOME/lib:/usr/local/lib:/usr/lib`) e `ctypes.util.find_library` non lo cerca | elenco di dyld: `dyld(1)` di Apple, non eseguito qui; `/opt/homebrew/lib` assente da `find_library`: dedotto dal suo elenco di ricerca; la VM è Intel, quindi nessun Homebrew Apple Silicon visto |
+| Un DVD nel lettore virtuale è `DAMediaKind = IODVDMedia` con nome BSD `disk3`; il suo dispositivo raw è `/dev/rdisk3` | verificato (il tipo e il nome); che `/dev/rdisk3` sia più veloce con libdvdread è il consiglio comune, non misurato qui |
+
+Cosa fa il codice:
+
+- **MakeMKV**: `_makemkv_library()` cerca in `/Applications/MakeMKV.app/Contents/lib` e `~/Applications/MakeMKV.app/Contents/lib` prima `libmmbd_new.dylib`, poi `libmmbd_old.dylib`. `has_library("mmbd")` è quella ricerca e `load_makemkv()` carica il file prima del tentativo con MakeMKV di libbluray, così un disco che libaacs apre non tocca mai MakeMKV.
+- **Homebrew**: `load_library` prova anche `/opt/homebrew/lib/` e `/usr/local/lib/` col percorso completo. Le librerie che libbluray e libdvdread caricano da sole (libaacs, libbdplus, libdvdcss) richiedono che dyld cerchi in quella cartella, e dyld legge la sua variabile solo all'avvio: `relaunch_with_library_path()` riavvia il programma una volta con `DYLD_FALLBACK_LIBRARY_PATH` = `/opt/homebrew/lib` + i valori predefiniti di dyld + ciò che l'utente aveva impostato (la variabile *sostituisce* i predefiniti, quindi vengono scritti per esteso). I processi della pipeline la ereditano. Una variabile marcatore, `SPINEMA_RELAUNCHED`, impedisce un secondo riavvio.
+- **DVD**: `disc_path()` dà `/dev/rdiskN` per un DVD e `/dev/diskN` per un Blu-ray. `eject()` mantiene il dispositivo a blocchi (`diskutil eject`).
+
+### Lacune
+
+- libaacs e libdvdcss di Homebrew, e la decifratura di un disco vero, non sono state provate: la VM non ha Homebrew né un disco vero. Resta a [#297](https://github.com/suppressio/spinema/issues/297).
+- libmmbd su Apple Silicon: sono state lette solo le architetture del file.
+- Se la libreria Mac di MakeMKV richieda l'app MakeMKV registrata (chiave beta) per decifrare: le librerie Linux e Windows sì, e lo stesso è atteso qui (non verificato; la chiave è dell'utente).
