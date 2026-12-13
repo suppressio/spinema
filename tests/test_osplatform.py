@@ -951,7 +951,19 @@ def test_force_unmount_on_macos_is_umount_force(monkeypatch: pytest.MonkeyPatch)
     run = Mock()
     monkeypatch.setattr(osplatform.subprocess, "run", run)
     osplatform.force_unmount("/Users/u/Spinema/Disks")
-    run.assert_called_once_with(["umount", "-f", "/Users/u/Spinema/Disks"], check=False)
+    run.assert_called_once_with(["umount", "-f", "/Users/u/Spinema/Disks"], check=False,
+                                timeout=30)
+
+
+@pytest.mark.usefixtures("macos")
+def test_force_unmount_on_macos_does_not_wait_for_a_hung_umount(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the FUSE daemon not answering, `umount -f` hung over 60 s (macOS 14): the
+    shutdown goes on after the bound instead of freezing."""
+    run = Mock(side_effect=osplatform.subprocess.TimeoutExpired("umount", 30))
+    monkeypatch.setattr(osplatform.subprocess, "run", run)
+    osplatform.force_unmount("/Users/u/Spinema/Disks")        # no exception
+    run.assert_called_once()
 
 
 @pytest.mark.usefixtures("macos")

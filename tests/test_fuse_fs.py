@@ -432,7 +432,8 @@ def test_unmount_on_macos_unmounts_the_volume_and_nothing_else(
     lookups = Mock()
     monkeypatch.setattr(osplatform, "fuse_loop_ends_by_unmount", lambda: True)
     monkeypatch.setattr(osplatform, "force_unmount", force_unmount)
-    monkeypatch.setattr(fuse_fs.os.path, "exists", lookups)
+    monkeypatch.setattr(fuse_fs, "os", SimpleNamespace(
+        path=SimpleNamespace(join=os.path.join, exists=lookups)))   # only fuse_fs sees it
     fuse_fs.unmount()
     assert unmounted == ["/mnt/Disks"]
     m.fs.end_loop.assert_not_called()
@@ -452,7 +453,8 @@ def test_unmount_elsewhere_ends_the_loop_with_a_request(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(osplatform, "fuse_loop_ends_by_unmount", lambda: False)
     monkeypatch.setattr(osplatform, "force_unmount", unmounted)
-    monkeypatch.setattr(fuse_fs.os.path, "exists", lookup)
+    monkeypatch.setattr(fuse_fs, "os", SimpleNamespace(
+        path=SimpleNamespace(join=os.path.join, exists=lookup)))    # only fuse_fs sees it
     fuse_fs.unmount()
     m.fs.end_loop.assert_called_once_with()
     unmounted.assert_not_called()
