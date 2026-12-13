@@ -924,7 +924,10 @@ def ensure_readable(node: str) -> None:
             return
         time.sleep(0.2)
     try:
-        owner = f"{Path(node).owner()}:{Path(node).group()}"
+        # Path.owner and group exist on Unix only (typeshed hides them on Windows)
+        who: str = Path(node).owner()  # type: ignore[attr-defined,unused-ignore]
+        which: str = Path(node).group()  # type: ignore[attr-defined,unused-ignore]
+        owner = f"{who}:{which}"
         mode = f"{stat.S_IMODE(os.stat(node).st_mode):04o}"
     except (OSError, KeyError):
         owner, mode = "unknown", "unknown"
