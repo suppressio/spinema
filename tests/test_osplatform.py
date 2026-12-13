@@ -992,3 +992,48 @@ def test_fuse_loop_ends_by_unmount_on_macos_only(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(osplatform, "MACOS", name == "macos")
     monkeypatch.setattr(osplatform, "WINDOWS", False)
     assert osplatform.fuse_loop_ends_by_unmount() is expected
+
+
+# ---- the macOS branches of the paths and library names (#97) ------------------------------
+
+
+@pytest.mark.usefixtures("macos")
+def test_default_temp_dir_on_macos_is_tmpdir_when_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TMPDIR", "/var/folders/ab/cd/T/")
+    assert default_temp_dir() == "/var/folders/ab/cd/T/"
+
+
+@pytest.mark.usefixtures("macos")
+def test_default_temp_dir_on_macos_falls_back_to_slash_tmp(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TMPDIR", raising=False)
+    assert default_temp_dir() == "/tmp"                       # noqa: S108
+
+
+@pytest.mark.usefixtures("macos")
+def test_default_program_log_on_macos_is_under_library_logs(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """~/Library/Logs is where macOS keeps an app's logs (Console.app shows them);
+    the Linux state folder and XDG_STATE_HOME are not used."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    assert default_program_log() == tmp_path / "Library" / "Logs" / "spinema" / "spinema.log"
+
+
+@pytest.mark.usefixtures("macos")
+@pytest.mark.parametrize(("name", "expected"), [
+    ("bluray", ["libbluray.4.dylib", "libbluray.2.dylib", "libbluray.dylib"]),
+    ("dvdread", ["libdvdread.8.dylib", "libdvdread.4.dylib", "libdvdread.dylib"]),
+    ("mmbd", ["libmmbd.0.dylib", "libmmbd.dylib"]),
+    ("aacs", ["libaacs.dylib"]),                    # no known versions: only the plain name
+])
+def test_library_names_on_macos_are_dylibs_newest_first(name: str, expected: list[str]) -> None:
+    assert osplatform._names(name) == expected  # pyright: ignore[reportPrivateUsage]
+
+
+def test_the_macos_cases_leave_linux_and_windows_names_alone(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", False)
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
+    assert osplatform._names("bluray") == ["libbluray.so.4", "libbluray.so.2"]  # pyright: ignore[reportPrivateUsage]
