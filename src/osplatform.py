@@ -22,10 +22,12 @@ import string
 import struct
 import subprocess
 import sys
+import threading
+from collections.abc import Mapping
 from ctypes import wintypes
 from enum import Enum, auto
 from pathlib import Path
-from typing import cast
+from typing import Any, Protocol, cast
 
 log = logging.getLogger("bd3d_fs")
 
@@ -218,6 +220,8 @@ def eject(device: str) -> bool:
     refused or could not be opened. The drive watcher then sees the disc gone."""
     if WINDOWS:
         return _eject_windows(device)
+    if MACOS:
+        return _eject_macos(device)
     return _eject_linux(device) if LINUX else False
 
 
@@ -226,6 +230,8 @@ def drive_status(device: str) -> DriveStatus:
     answer "not ready" or fail the call: that is not an eject (UNKNOWN)."""
     if WINDOWS:
         return _drive_status_windows(device)
+    if MACOS:
+        return _drive_status_macos(device)
     return _drive_status_linux(device) if LINUX else DriveStatus.UNKNOWN
 
 
@@ -277,17 +283,358 @@ def media_generation(device: str) -> int | None:
     twice. None when it cannot be read (no disc, busy, an older kernel)."""
     if WINDOWS:
         return _media_generation_windows(device)
+    if MACOS:
+        return _optical_disks().generation(device)
     return _media_generation_linux(device) if LINUX else None
 
 
 def list_drives() -> list[str]:
     """Optical drives on this machine, for when none are named on the command
-    line: by device path on Linux, by drive letter ("D:") on Windows."""
+    line: by device path on Linux, by drive letter ("D:") on Windows, by the
+    drive's IOKit path on macOS (a disc's /dev/diskN exists only while it is in)."""
     if WINDOWS:
         k = cast(ctypes.CDLL, kernel32)
         return sorted(f"{letter}:" for letter in string.ascii_uppercase
                       if k.GetDriveTypeW(f"{letter}:\\") == _DRIVE_CDROM)
+    if MACOS:
+        return sorted(_io_kit_drives())
     return sorted(glob.glob("/dev/sr*")) if LINUX else []
+
+
+# ---- changes of a drive: events where the OS has them, a timer where not (#294) ----
+
+POLL_SECONDS = 3         # how often a platform without events asks the drive
+
+
+class DriveEvents(Protocol):
+    """What wakes watch_drive(): wait() returns when the drive may have changed
+    (or `stop` was set), and the watcher then asks drive_status() once."""
+    gone_after: int      # "no disc" answers in a row that mean an eject
+
+    def wait(self) -> None: ...
+
+    def close(self) -> None: ...
+
+
+class _PollEvents:
+    """No events (Linux and Windows until #292 and #293): ask every few seconds.
+    The drive can answer "no disc" for a moment when it only spins up, so an
+    eject is two such answers in a row."""
+    gone_after = 2
+
+    def __init__(self, stop: threading.Event) -> None:
+        self._stop = stop
+
+    def wait(self) -> None:
+        self._stop.wait(POLL_SECONDS)
+
+    def close(self) -> None:
+        pass
+
+
+# macOS: DiskArbitration tells when a disc appears or disappears. Only the
+# whole disc of an optical drive counts: not its partitions, not a hard disk
+# or a USB stick (kind IOMedia), not a volume with no disk behind it. The
+# drive is told by its IOKit path (DADevicePath), the one thing an empty drive
+# and the disc that is put in it have in common.
+_OPTICAL_MEDIA = ("IOCDMedia", "IODVDMedia", "IOBDMedia")
+
+
+class _OpticalDisks:
+    """The optical discs DiskArbitration last reported, per drive, and who wants
+    to hear about a change. Fed by its callbacks (appeared, disappeared); a
+    plain object, so the callbacks can be replaced by a test."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._disc: dict[str, str] = {}              # drive -> BSD name ("disk3")
+        self._generation: dict[str, int] = {}        # drive -> counts discs put in
+        self._count = 0
+        self._subscribers: list[tuple[str, threading.Event]] = []
+
+    @staticmethod
+    def _whole_disc(description: Mapping[str, object]) -> tuple[str, str] | None:
+        name, drive = description.get("DAMediaBSDName"), description.get("DADevicePath")
+        if (description.get("DAMediaKind") not in _OPTICAL_MEDIA
+                or description.get("DAMediaWhole") is not True
+                or not isinstance(name, str) or not isinstance(drive, str)
+                or not name or not drive):
+            return None
+        return drive, name
+
+    def _wake(self, drive: str, name: str) -> list[threading.Event]:
+        return [event for key, event in self._subscribers if key in (drive, f"/dev/{name}")]
+
+    def appeared(self, description: Mapping[str, object]) -> None:
+        found = self._whole_disc(description)
+        if found is None:
+            return
+        drive, name = found
+        with self._lock:
+            self._count += 1
+            self._disc[drive], self._generation[drive] = name, self._count
+            wake = self._wake(drive, name)
+        for event in wake:
+            event.set()
+
+    def disappeared(self, description: Mapping[str, object]) -> None:
+        found = self._whole_disc(description)
+        if found is None:
+            return
+        drive, name = found
+        with self._lock:
+            self._disc.pop(drive, None)
+            self._generation.pop(drive, None)
+            wake = self._wake(drive, name)
+        for event in wake:
+            event.set()
+
+    def _drive_of(self, key: str) -> str | None:
+        """The drive a name stands for: itself, or the drive holding /dev/diskN."""
+        if not key.startswith("/dev/"):
+            return key
+        node = key.removeprefix("/dev/").removeprefix("r")
+        return next((d for d, n in self._disc.items() if n == node), None)
+
+    def disc(self, key: str) -> str | None:
+        """BSD name of the disc in a drive (or at a /dev/diskN), None when none."""
+        with self._lock:
+            drive = self._drive_of(key)
+            return self._disc.get(drive) if drive else None
+
+    def generation(self, key: str) -> int | None:
+        with self._lock:
+            drive = self._drive_of(key)
+            return self._generation.get(drive) if drive else None
+
+    def subscribe(self, key: str, event: threading.Event) -> None:
+        with self._lock:
+            self._subscribers.append((key, event))
+
+    def unsubscribe(self, key: str, event: threading.Event) -> None:
+        with self._lock:
+            self._subscribers = [(k, e) for k, e in self._subscribers
+                                 if not (k == key and e is event)]
+
+    def subscribers(self) -> int:
+        with self._lock:
+            return len(self._subscribers)
+
+
+_CF_UTF8 = 0x08000100
+_DA_KEYS = ("DAMediaKind", "DAMediaWhole", "DAMediaBSDName", "DADevicePath")
+
+
+def _framework(name: str) -> Any:  # noqa: ANN401  a ctypes library
+    path = ctypes.util.find_library(name)
+    if path is None:
+        raise OSError(f"the {name} framework was not found")
+    return ctypes.CDLL(path)
+
+
+def _describe(cf: Any, da: Any, disk: int) -> dict[str, object]:  # noqa: ANN401
+    """The keys of _DA_KEYS from DiskArbitration's description of a disk."""
+    description = da.DADiskCopyDescription(disk)
+    out: dict[str, object] = {}
+    if not description:
+        return out
+    try:
+        for key in _DA_KEYS:
+            cf_key = cf.CFStringCreateWithCString(None, key.encode(), _CF_UTF8)
+            value = cf.CFDictionaryGetValue(description, cf_key)
+            cf.CFRelease(cf_key)
+            if not value:
+                continue
+            kind = cf.CFGetTypeID(value)
+            if kind == cf.CFStringGetTypeID():
+                buf = ctypes.create_string_buffer(1024)
+                if cf.CFStringGetCString(value, buf, len(buf), _CF_UTF8):
+                    out[key] = buf.value.decode("utf-8", "replace")
+            elif kind == cf.CFBooleanGetTypeID():
+                out[key] = bool(cf.CFBooleanGetValue(value))
+    finally:
+        cf.CFRelease(description)
+    return out
+
+
+def _start_disk_arbitration(tracker: _OpticalDisks) -> None:
+    """Register for DiskArbitration's callbacks and run its loop in a thread of
+    its own. Returns once the discs already in a drive have been reported."""
+    ready = threading.Event()
+    failure: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            cf, da = _framework("CoreFoundation"), _framework("DiskArbitration")
+            ptr = ctypes.c_void_p
+            cf.CFRunLoopGetCurrent.restype = ptr
+            cf.CFStringCreateWithCString.restype = ptr
+            cf.CFStringCreateWithCString.argtypes = [ptr, ctypes.c_char_p, ctypes.c_uint32]
+            cf.CFDictionaryGetValue.restype = ptr
+            cf.CFDictionaryGetValue.argtypes = [ptr, ptr]
+            cf.CFGetTypeID.restype = ctypes.c_ulong
+            cf.CFGetTypeID.argtypes = [ptr]
+            cf.CFStringGetTypeID.restype = ctypes.c_ulong
+            cf.CFBooleanGetTypeID.restype = ctypes.c_ulong
+            cf.CFBooleanGetValue.restype = ctypes.c_ubyte
+            cf.CFBooleanGetValue.argtypes = [ptr]
+            cf.CFStringGetCString.restype = ctypes.c_ubyte
+            cf.CFStringGetCString.argtypes = [ptr, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+            cf.CFRelease.argtypes = [ptr]
+            cf.CFRunLoopRunInMode.argtypes = [ptr, ctypes.c_double, ctypes.c_ubyte]
+            da.DASessionCreate.restype = ptr
+            da.DASessionCreate.argtypes = [ptr]
+            da.DASessionScheduleWithRunLoop.argtypes = [ptr, ptr, ptr]
+            da.DADiskCopyDescription.restype = ptr
+            da.DADiskCopyDescription.argtypes = [ptr]
+            da.DARegisterDiskAppearedCallback.argtypes = [ptr, ptr, ptr, ptr]
+            da.DARegisterDiskDisappearedCallback.argtypes = [ptr, ptr, ptr, ptr]
+            mode = ptr.in_dll(cf, "kCFRunLoopDefaultMode")
+            callback = ctypes.CFUNCTYPE(None, ptr, ptr)
+
+            def appeared(disk: int, _context: int) -> None:
+                tracker.appeared(_describe(cf, da, disk))
+
+            def disappeared(disk: int, _context: int) -> None:
+                tracker.disappeared(_describe(cf, da, disk))
+
+            on_appeared, on_disappeared = callback(appeared), callback(disappeared)
+            session = da.DASessionCreate(None)
+            da.DARegisterDiskAppearedCallback(session, None, ctypes.cast(on_appeared, ptr), None)
+            da.DARegisterDiskDisappearedCallback(session, None,
+                                                 ctypes.cast(on_disappeared, ptr), None)
+            da.DASessionScheduleWithRunLoop(session, cf.CFRunLoopGetCurrent(), mode)
+            # the first pass of the loop reports what is there already
+            cf.CFRunLoopRunInMode(mode, 0.3, 0)
+            ready.set()
+            while True:                 # callbacks and session live as long as the program
+                cf.CFRunLoopRunInMode(mode, 3600.0, 0)
+        except BaseException as e:  # noqa: BLE001  reported to the caller below
+            failure.append(e)
+            ready.set()
+
+    threading.Thread(target=run, name="DiskArbitration", daemon=True).start()
+    if not ready.wait(15) or failure:
+        why = failure[0] if failure else "no answer in time"
+        raise OSError(f"cannot watch the drives (DiskArbitration): {why}")
+
+
+_optical: _OpticalDisks | None = None
+_optical_lock = threading.Lock()
+
+
+def _optical_disks() -> _OpticalDisks:
+    """The one tracker of this process, started at first use."""
+    global _optical  # noqa: PLW0603  one DiskArbitration session per program
+    with _optical_lock:
+        if _optical is None:
+            tracker = _OpticalDisks()
+            _start_disk_arbitration(tracker)
+            _optical = tracker
+        return _optical
+
+
+_IO_KIT_DRIVE_CLASSES = (b"IOCDServices", b"IODVDServices", b"IOBDServices")
+
+
+def _io_kit_drives() -> list[str]:
+    """IOKit paths of the optical drives, empty ones too (DiskArbitration only
+    knows a drive once a disc is in it). One class per kind of drive: they do
+    not derive from one another (a DVD drive is an IODVDServices and not an
+    IOCDServices, seen on macOS 14); a Blu-ray drive is expected to be an
+    IOBDServices, not seen."""
+    iokit = _framework("IOKit")
+    iokit.IOServiceMatching.restype = ctypes.c_void_p
+    iokit.IOServiceMatching.argtypes = [ctypes.c_char_p]
+    iokit.IOServiceGetMatchingServices.argtypes = [ctypes.c_uint32, ctypes.c_void_p,
+                                                   ctypes.POINTER(ctypes.c_uint32)]
+    iokit.IOIteratorNext.restype = ctypes.c_uint32
+    iokit.IOIteratorNext.argtypes = [ctypes.c_uint32]
+    iokit.IORegistryEntryGetPath.argtypes = [ctypes.c_uint32, ctypes.c_char_p, ctypes.c_char_p]
+    iokit.IOObjectRelease.argtypes = [ctypes.c_uint32]
+    drives: list[str] = []
+    for name in _IO_KIT_DRIVE_CLASSES:
+        iterator = ctypes.c_uint32(0)
+        if iokit.IOServiceGetMatchingServices(0, iokit.IOServiceMatching(name),
+                                              ctypes.byref(iterator)) != 0:
+            continue
+        try:
+            while service := iokit.IOIteratorNext(iterator):
+                path = ctypes.create_string_buffer(512)
+                if iokit.IORegistryEntryGetPath(service, b"IOService", path) == 0:
+                    drives.append(path.value.decode("utf-8", "replace"))
+                iokit.IOObjectRelease(service)
+        finally:
+            iokit.IOObjectRelease(iterator)
+    return drives
+
+
+def _drive_status_macos(device: str) -> DriveStatus:
+    if _optical_disks().disc(device):
+        return DriveStatus.DISC
+    # /dev/diskN: a disc that is not there now has gone; a drive named by its path
+    # is empty if it exists
+    if device.startswith("/dev/") or device in _io_kit_drives():
+        return DriveStatus.EMPTY
+    return DriveStatus.UNKNOWN
+
+
+def _eject_macos(device: str) -> bool:
+    node = disc_path(device)
+    if not node.startswith("/dev/"):
+        return False                    # no disc in the drive: nothing to eject
+    try:
+        done = subprocess.run(["diskutil", "eject", node], capture_output=True, text=True,
+                              check=False, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if done.returncode != 0:
+        log.warning("%s: cannot eject it: %s", device, (done.stderr or "").strip())
+    return done.returncode == 0
+
+
+class _MacEvents:
+    """macOS: sleeps until DiskArbitration reports a disc coming or going at this
+    drive. One answer of "no disc" is the OS saying so: an eject."""
+    gone_after = 1
+
+    def __init__(self, device: str, stop: threading.Event) -> None:
+        self._device = device
+        self._tracker = _optical_disks()
+        self._changed = threading.Event()
+        self._changed.set()             # the first pass looks at once, before any event
+        self._tracker.subscribe(device, self._changed)
+        # setting `stop` must end wait() too: a thread of its own turns one into the other
+        threading.Thread(target=self._wake_on_stop, args=(stop,), name="drive-stop",
+                         daemon=True).start()
+
+    def _wake_on_stop(self, stop: threading.Event) -> None:
+        stop.wait()
+        self._changed.set()
+
+    def wait(self) -> None:
+        self._changed.wait()
+        self._changed.clear()
+
+    def close(self) -> None:
+        self._tracker.unsubscribe(self._device, self._changed)
+
+
+def drive_events(device: str, stop: threading.Event) -> DriveEvents:
+    """How watch_drive() learns that the drive changed (#294): events on macOS,
+    a few seconds' sleep elsewhere, for now."""
+    if MACOS:
+        return _MacEvents(device, stop)
+    return _PollEvents(stop)
+
+
+def disc_path(device: str) -> str:
+    """Where to open the disc that is in a drive: the device itself, but on
+    macOS, where a drive is named by its IOKit path, the /dev/diskN of the disc."""
+    if MACOS and not device.startswith("/dev/"):
+        node = _optical_disks().disc(device)
+        return f"/dev/{node}" if node else device
+    return device
 
 
 _DRIVE_LETTER = re.compile(r"[A-Za-z]:[\\/]?")

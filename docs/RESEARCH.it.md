@@ -782,3 +782,21 @@ Limiti: una sola versione di macOS (14, Intel) e solo il backend kernel; un file
 - [gruppo osxfuse: samba/smb share a osxfuse mount (2012–2014)](https://groups.google.com/g/osxfuse-group/c/lq_6yTpMOkw)
 - [forum sviluppatori Apple: binding on privileged ports on macOS](https://developer.apple.com/forums/thread/674179)
 - [mfusepy su GitHub](https://github.com/mxmlnkn/mfusepy)
+
+
+## Eventi del lettore su macOS: DiskArbitration
+
+> Registrato il 2026-12-13 per la [#294](https://github.com/suppressio/spinema/issues/294) sulla macchina virtuale `macos-sonoma` (macOS 14.8.9, Intel) con un **lettore ottico USB virtuale** (QEMU CD-ROM) e una piccola immagine UDF: nessun lettore vero, nessun lettore Blu-ray.
+
+Il disco di un lettore non è un dispositivo finché non è dentro: macOS crea `/dev/diskN` quando un disco compare e lo toglie quando se ne va, e `diskutil`, `drutil` e `system_profiler` non elencano nulla per un lettore vuoto. Quindi Spinema sa dei dischi da DiskArbitration (`DARegisterDiskAppearedCallback`, `DARegisterDiskDisappearedCallback`, con `ctypes`) e dei lettori vuoti da IOKit.
+
+| Osservato (macOS 14.8.9) | Si basa su |
+|---|---|
+| Un disco compare come un disk con `DAMediaKind = IOCDMedia` (DVD: `IODVDMedia`, Blu-ray: `IOBDMedia`, gli ultimi due attesi, non visti), `DAMediaWhole = 1`, `DAMediaRemovable = 1`; le sue partizioni, i dischi rigidi e le chiavette (`IOMedia`) sono altri disk | verificato per il tipo CD |
+| `DADevicePath` del disco è il percorso IOKit del lettore (`IOService:/…/IODVDServices`), la stessa stringa che `IORegistryEntryGetPath` dà per il lettore, che esiste anche senza disco | verificato |
+| DiskArbitration riporta ogni disk già presente quando si registrano i callback, poi ogni cambiamento | verificato |
+| `diskutil eject` (l'espulsione di Spinema) dà un `DISAPPEARED` con la descrizione ancora leggibile; il disco che torna dà un `APPEARED` | verificato |
+| Un lettore DVD è un `IODVDServices` e **non** un `IOCDServices`: serve una ricerca IOKit per classe (CD, DVD, BD) | verificato per DVD; per BD ci si aspetta `IOBDServices`, non visto |
+| Il lettore virtuale non ha detto a macOS quando l'host toglieva o cambiava l'immagine: nessun evento, nessun cambio in `diskutil`. È l'emulazione, non DiskArbitration | verificato; quindi un'espulsione o uno scambio fatti a mano su un lettore vero sono **non provati** |
+
+Il controllo si sveglia su questi eventi e poi chiede una volta `drive_status()`, che legge quanto hanno detto gli eventi; un evento è creduto subito (`gone_after = 1`), mentre con un timer servono due risposte «nessun disco» di fila. Ogni disco inserito fa salire di uno `media_generation()`, quindi uno scambio senza un «via» in mezzo si vede.

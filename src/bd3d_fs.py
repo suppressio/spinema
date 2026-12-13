@@ -45,9 +45,12 @@ from dlna import Dlna
 from langs import lang_list
 from library import HEAVY_DIR, LIGHT_DIR, MULTI_AUDIO_DIR, Library, Shelf
 from osplatform import (
+    DriveEvents,
     DriveStatus,
     default_program_log,
     default_temp_dir,
+    disc_path,
+    drive_events,
     drive_status,
     list_drives,
     media_generation,
@@ -117,7 +120,6 @@ def log_to_file(path: str) -> None:
     quiet_console()                  # the whole log is in this file now
 
 
-GONE_AFTER = 2                       # "no disc" answers in a row before we believe it
 OPEN_ATTEMPTS = 3                    # a drive can fail a read now and then: retry the disc
 RETRY_AFTER = 30                     # seconds between attempts
 WORKERS_JOIN = 10                    # seconds to wait at exit for a drive still being read
@@ -150,22 +152,36 @@ def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
     """A movie appears when a disc is inserted and disappears when it is ejected;
     the status file (#250) follows along.
 
-    An eject is two "no disc" answers in a row, or (#282) a new media generation:
-    a swap with the tray open for a second or two gives one "no disc" at most,
-    then "not ready" while the new disc spins up, but the OS still counts it."""
+    The watcher sleeps until the drive may have changed (osplatform.drive_events,
+    #294: an event where the OS has them, a few seconds' timer elsewhere) and then
+    asks it once. An eject is as many "no disc" answers in a row as the events ask
+    for (two when they are a timer), or (#282) a new media generation: a swap with
+    the tray open for a second or two gives one "no disc" at most, then "not
+    ready" while the new disc spins up, but the OS still counts it."""
+    status_file.report(device, DriveReport("empty"))
+    events = drive_events(device, stop)
+    try:
+        _watch_drive_changes(device, library, audio_langs, lookup_enabled, status_file,
+                             stop, events)
+    finally:
+        events.close()
+
+
+def _watch_drive_changes(device: str, library: Shelf, audio_langs: list[str] | None,
+                         lookup_enabled: bool, status_file: StatusFile,
+                         stop: threading.Event, events: DriveEvents) -> None:
     entries: list[FileEntry] = []
     state = "empty"                  # empty -> loaded / failed -> (eject) -> empty
     gone = attempts = 0
     retry_at = 0.0
     seen: int | None = None          # the media generation of the disc opened
-    status_file.report(device, DriveReport("empty"))
     while not stop.is_set():
         status = drive_status(device)
         gone = gone + 1 if status == DriveStatus.EMPTY else 0
         generation = media_generation(device) if state != "empty" else None
         changed = None not in (generation, seen) and generation != seen
-        if state != "empty" and (gone >= GONE_AFTER or changed):
-            log.info("%s: %s", device, "disc ejected" if gone >= GONE_AFTER
+        if state != "empty" and (gone >= events.gone_after or changed):
+            log.info("%s: %s", device, "disc ejected" if gone >= events.gone_after
                      else "disc changed")
             with library_changing:
                 if stop.is_set():        # main() stops and drops every file itself
@@ -184,7 +200,7 @@ def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
             # show up as a change on the next poll (#282)
             seen = media_generation(device)
             try:
-                found = open_disc(device, audio_langs, lookup_enabled=lookup_enabled)
+                found = open_disc(disc_path(device), audio_langs, lookup_enabled=lookup_enabled)
                 with library_changing:
                     if stop.is_set():    # stopped while the disc was read: main() is
                         return           # tearing the library down, add nothing to it
@@ -195,7 +211,7 @@ def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
             # program; a few more attempts, then it waits for the disc to be ejected
             except Exception as e:  # noqa: BLE001
                 # pathless (AACS) and path-bearing ("no title found", CSS) errors alike
-                reason = str(e).removeprefix(f"{device}: ")
+                reason = str(e).removeprefix(f"{disc_path(device)}: ")
                 log.info("%s: %s", device, reason)
                 if isinstance(e, UnsupportedDiscError):
                     # a definitive rejection (e.g. BD+ this program cannot decrypt), not a
@@ -211,7 +227,7 @@ def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
                 status_file.report(device, ready_report(found))
         elif status == DriveStatus.UNKNOWN:
             log.debug("%s: drive status %s, ignored", device, status)
-        stop.wait(3)
+        events.wait()
 
 
 def status_heartbeat(status_file: StatusFile, stop: threading.Event) -> None:
