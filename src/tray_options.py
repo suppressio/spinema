@@ -25,7 +25,7 @@ from tray_model import SEPARATOR, Entry
 __all__ = ["DISC", "SEEN_FILE", "Options", "Seen", "apply", "load_seen", "merge_seen",
            "options_menu", "parse", "pending", "save_seen", "system_lang", "update"]
 
-DISC = "\N{OPTICAL DISC}"       # marks the languages of the disc in the drive
+DISC = "\N{FISHEYE}"       # ◉ marks the languages of the disc in the drive
 SEEN_FILE = "seen-languages.json"
 
 SHARES = ("samba", "dlna", "both")
