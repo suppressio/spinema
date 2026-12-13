@@ -82,8 +82,11 @@ of seconds.
 | Advanced options... | opens `options.txt` |
 
 The language lists are short on purpose: "All" (and "None" for subtitles), the
-system's language, English, the languages already chosen, and every language
-of the disc in the drive, including the ones not offered now. To get a
+system's language, English, the languages already chosen, and every language of
+every disc Spinema has opened, including the ones not offered now. The tray
+keeps them in `seen-languages.json`, next to the status file, so a language
+seen once stays in the menu. The languages of the disc in the drive carry a
+disc mark (💿), so among many you see which ones this disc has. To get a
 language of a new disc, insert it, open the menu and tick it.
 
 A changed option applies when Spinema restarts: the icon shows the orange "!"

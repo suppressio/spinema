@@ -69,6 +69,9 @@ class Tray:
         self.owned = False
         self.shown = False
         self.system = tray_options.system_lang(locale.getlocale()[0])
+        self.seen_path = self.status_path.parent / tray_options.SEEN_FILE
+        self.seen = tray_options.load_seen(self.seen_path)
+        self.remember()
         self.options_text = self.controller.options_text()
         self.pending: bool = False
         self.drives = tuple(osplatform.list_drives())
@@ -87,12 +90,26 @@ class Tray:
         """Rebuilt by pystray on every update_menu()."""
         drive = current_drive(self.status)
         options = tray_options.options_menu(
-            tray_options.parse(self.options_text), self.t, self.system,
+            tray_options.parse(self.options_text), self.t, self.system, self.seen,
             drive.audio_langs if drive else (), drive.sub_langs if drive else ())
         return [self.item(entry) for entry in
                 menu(self.status, self.controller.owned, self.t, self.drives,
                      output_visible=self.window.visible, options=options,
                      pending=self.pending)]
+
+    def remember(self) -> None:
+        """The languages of the disc in the drive join those of earlier discs."""
+        drive = current_drive(self.status)
+        if drive is None:
+            return
+        seen = tray_options.merge_seen(self.seen, drive.audio_langs, drive.sub_langs)
+        if seen is self.seen:
+            return
+        self.seen = seen
+        try:
+            tray_options.save_seen(self.seen_path, seen)
+        except OSError as e:           # kept for this run; only the memory is lost
+            log.warning("cannot write %s: %s", self.seen_path, e)
 
     def item(self, entry: Entry) -> Any:  # noqa: ANN401  a pystray item
         if entry.key == "-":
@@ -146,6 +163,7 @@ class Tray:
             self.icon.icon = tray_icon.render(self.base, icon_state(status), pending)
             self.icon.title = tooltip(status, self.t)
         self.status, self.owned, self.pending = status, owned, pending
+        self.remember()
         self.icon.update_menu()
 
     def watch(self) -> None:

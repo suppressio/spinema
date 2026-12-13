@@ -10,15 +10,23 @@ Lines are read as Spinema reads them (bd3d_fs.OptionsFileParser): one option a
 line, `--name=value` or `--name value`, `#` comments; when an option is given
 twice the last one wins, as in argparse.
 """
+import json
 import locale
+import os
 import re
+import tempfile
 from dataclasses import dataclass, fields, replace
+from pathlib import Path
 from typing import Any
 
 from langs import lang, lang_list
 from tray_model import SEPARATOR, Entry
 
-__all__ = ["Options", "apply", "options_menu", "parse", "pending", "system_lang", "update"]
+__all__ = ["DISC", "SEEN_FILE", "Options", "Seen", "apply", "load_seen", "merge_seen",
+           "options_menu", "parse", "pending", "save_seen", "system_lang", "update"]
+
+DISC = "\N{OPTICAL DISC}"       # marks the languages of the disc in the drive
+SEEN_FILE = "seen-languages.json"
 
 SHARES = ("samba", "dlna", "both")
 AUDIO_FILES = ("per-language", "single", "both")
@@ -180,14 +188,65 @@ def system_lang(locale_name: str | None) -> str:
     return lang(code) if len(code) == 2 and code.isalpha() else "eng"
 
 
+@dataclass(frozen=True)
+class Seen:
+    """The audio and subtitle languages of every disc Spinema has opened, in the
+    order they were first seen: the user's drawer of languages (#285)."""
+    audio: tuple[str, ...] = ()
+    subs: tuple[str, ...] = ()
+
+
+def merge_seen(seen: Seen, audio: tuple[str, ...], subs: tuple[str, ...]) -> Seen:
+    """`seen` plus the languages of a disc; the same object when none is new."""
+    merged = Seen(tuple(dict.fromkeys((*seen.audio, *audio))),
+                  tuple(dict.fromkeys((*seen.subs, *subs))))
+    return seen if merged == seen else merged
+
+
+def _strings(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(v for v in value if isinstance(v, str))  # pyright: ignore[reportUnknownVariableType]
+
+
+def load_seen(path: Path) -> Seen:
+    """Empty when there is no file or it is unreadable: it is only a memory."""
+    try:
+        data: Any = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return Seen()
+    if not isinstance(data, dict):
+        return Seen()
+    fields_: dict[str, Any] = data  # pyright: ignore[reportUnknownVariableType]
+    return Seen(_strings(fields_.get("audio")), _strings(fields_.get("subs")))
+
+
+def save_seen(path: Path, seen: Seen) -> None:
+    """Whole file renamed in place; a failure is the caller's to log."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".seen-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"audio": list(seen.audio), "subs": list(seen.subs)}, f)
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
 def _languages(entries: list[str]) -> list[str]:
     return list(dict.fromkeys(entries))
 
 
-def options_menu(options: Options, t: dict[str, str], system: str,
+def options_menu(options: Options, t: dict[str, str], system: str, seen: Seen,
                  disc_audio: tuple[str, ...], disc_subs: tuple[str, ...]) -> Entry:
     """The Options submenu. Languages: the system's, English, the chosen ones and
-    the disc's (from the status file, #285), each once: never every ISO code."""
+    those seen on discs (status file, #285), each once: never every ISO code. The
+    ones on the disc in the drive carry a disc mark: among the many seen, which
+    one this disc has."""
+    def language(field: str, code: str, checked: bool, on_disc: tuple[str, ...]) -> Entry:
+        label = f"{DISC} {code.upper()}" if code in on_disc else code.upper()
+        return Entry(f"opt:{field}:{code}", label, checked=checked)
+
     on = {"samba", "dlna"} if options.share == "both" else {options.share}
 
     def share(name: str) -> Entry:
@@ -203,14 +262,14 @@ def options_menu(options: Options, t: dict[str, str], system: str,
     chosen_audio = options.audio_lang or ()
     audio = Entry("opt_audio_lang", t["opt_audio_lang"], children=(
         Entry("opt:audio_lang:*", t["opt_all_audio"], checked=options.audio_lang is None),
-        *(Entry(f"opt:audio_lang:{c}", c.upper(), checked=c in chosen_audio)
-          for c in _languages([system, "eng", *chosen_audio, *disc_audio]))))
+        *(language("audio_lang", c, c in chosen_audio, disc_audio)
+          for c in _languages([system, "eng", *chosen_audio, *seen.audio, *disc_audio]))))
     chosen_subs = options.subs or ()
     subs = Entry("opt_subs", t["opt_subs"], children=(
         Entry("opt:subs:*", t["opt_all_subs"], checked=options.subs is None),
         Entry("opt:subs:-", t["opt_none"], checked=options.subs == ()),
-        *(Entry(f"opt:subs:{c}", c.upper(), checked=c in chosen_subs)
-          for c in _languages([system, "eng", *chosen_subs, *disc_subs]))))
+        *(language("subs", c, c in chosen_subs, disc_subs)
+          for c in _languages([system, "eng", *chosen_subs, *seen.subs, *disc_subs]))))
     return Entry("options_menu", t["options_menu"], children=(
         share("samba"), share("dlna"), check("lookup"), SEPARATOR,
         files, audio, subs, SEPARATOR,
