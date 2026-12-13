@@ -455,14 +455,22 @@ def test_a_node_that_left_is_not_a_permission_problem(mac: Path,
 
 def test_the_message_names_the_owner_and_mode(mac: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = os.stat_result((stat.S_IFCHR | 0o440, 0, 0, 1, 0, 0, 0, 0, 0, 0))
-    monkeypatch.setattr(osplatform.os, "access", access_answers(False))
-    monkeypatch.setattr(osplatform.os.path, "exists", yes)
 
     def stat_of(path: str) -> os.stat_result:
         return root
 
+    def owner(self: Path) -> str:
+        return "root"
+
+    def group(self: Path) -> str:
+        return "operator"
+
+    monkeypatch.setattr(osplatform.os, "access", access_answers(False))
+    monkeypatch.setattr(osplatform.os.path, "exists", yes)
     monkeypatch.setattr(osplatform.os, "stat", stat_of)
+    monkeypatch.setattr(Path, "owner", owner)
+    monkeypatch.setattr(Path, "group", group)
     monkeypatch.setattr(osplatform.subprocess, "run", run_recorder([]))
     monkeypatch.setattr(osplatform.time, "sleep", no_sleep)
-    with pytest.raises(PermissionError, match=r"owner \w+:\w+, mode 0440"):
+    with pytest.raises(PermissionError, match=r"owner root:operator, mode 0440"):
         osplatform.ensure_readable("/dev/rdisk3")
