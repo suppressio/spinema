@@ -906,13 +906,15 @@ def relaunch_with_library_path() -> None:
 def ensure_readable(node: str) -> None:
     """macOS: raise a PermissionError that says what to do when this user cannot
     read the disc's device node. The nodes of a disc are root:operator, mode 0440
-    (seen on macOS 14); DiskArbitration gives a node to the user who has the disc
-    mounted, so a mount is asked for first, as this user and with no privilege. A
-    disc nobody mounts (no one logged in at the desktop, a drive on a headless
-    Mac) stays unreadable. Nothing to do elsewhere: Linux's udev gives the node to
-    the logged-in user, and Windows reads a drive letter."""
+    (seen on macOS 14). The nodes of a disk the user has mounted are the user's
+    (seen for a disk image; expected for a disc, not tried), so a mount is asked
+    for first, as this user and with no privilege. A disc nobody mounts (no one
+    logged in at the desktop, a drive on a headless Mac) stays unreadable. Nothing to do elsewhere:
+    Linux's udev gives the node to the logged-in user, and Windows reads a drive letter."""
     if not MACOS or not node.startswith("/dev/") or os.access(node, os.R_OK):
         return
+    if not os.path.exists(node):
+        return                           # the disc left: open_disc says so
     block = node.replace("/dev/rdisk", "/dev/disk", 1)
     with contextlib.suppress(OSError, subprocess.TimeoutExpired):
         subprocess.run(["diskutil", "mount", block], capture_output=True, check=False,
@@ -929,12 +931,14 @@ def ensure_readable(node: str) -> None:
         mode = f"{stat.S_IMODE(st.st_mode):04o}"
     except (OSError, KeyError):
         owner, mode = "unknown", "unknown"
+    # the status file and the tray show the exception: short; the way out goes in the log
+    log.warning(
+        "%s: let the desktop mount the disc (it hands the node to the logged-in user), or add "
+        "this user to the group operator (sudo dseditgroup -o edit -a $USER -t user operator, "
+        "then log in again; the group reads every raw disk, the system disk included), or "
+        "run as root", node)
     raise PermissionError(
-        f"{node}: this user cannot read the disc (owner {owner}, mode {mode}). macOS gives "
-        f"the disc to the user who has it mounted: log in at the desktop and let it mount, or "
-        f"add this user to the group operator (sudo dseditgroup -o edit -a $USER -t user "
-        f"operator, then log in again; the group can read every raw disk, the system disk "
-        f"included), or run as root")
+        f"{node}: this user cannot read the disc (owner {owner}, mode {mode}), see the log")
 
 
 def is_disc_device(mode: int) -> bool:

@@ -408,6 +408,7 @@ def test_an_unreadable_node_asks_for_a_mount_as_the_user(
     """A mount hands the node to the user: asked on the block device, no privilege,
     and the node is read again afterwards."""
     commands: list[list[str]] = []
+    monkeypatch.setattr(osplatform.os.path, "exists", yes)
     monkeypatch.setattr(osplatform.os, "access", access_answers(False, False, True))
     monkeypatch.setattr(osplatform.subprocess, "run", run_recorder(commands))
     monkeypatch.setattr(osplatform.time, "sleep", no_sleep)
@@ -415,8 +416,9 @@ def test_an_unreadable_node_asks_for_a_mount_as_the_user(
     assert commands == [["diskutil", "mount", "/dev/disk3"]]
 
 
-def test_a_node_nobody_hands_over_says_what_to_do(mac: Path,
-                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_node_nobody_hands_over_says_what_to_do(
+        mac: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setattr(osplatform.os.path, "exists", yes)
     commands: list[list[str]] = []
     monkeypatch.setattr(osplatform.os, "access", access_answers(False))
     monkeypatch.setattr(osplatform.subprocess, "run", run_recorder(commands))
@@ -424,9 +426,11 @@ def test_a_node_nobody_hands_over_says_what_to_do(mac: Path,
     with pytest.raises(PermissionError) as raised:
         osplatform.ensure_readable("/dev/rdisk3")
     message = str(raised.value)
-    assert message.startswith("/dev/rdisk3: this user cannot read the disc")
-    assert "operator" in message and "dseditgroup" in message and "mounted" in message
-    assert "system disk" in message          # the cost of the group is said
+    assert message.startswith("/dev/rdisk3: this user cannot read the disc (owner ")
+    assert len(message) < 120                # the tray shows it as one line
+    # the way out, and the cost of the group, are in the log
+    assert "operator" in caplog.text and "dseditgroup" in caplog.text
+    assert "mount the disc" in caplog.text and "system disk" in caplog.text
 
 
 def test_the_readable_check_is_for_macos_only(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -435,3 +439,30 @@ def test_the_readable_check_is_for_macos_only(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(osplatform.subprocess, "run", pytest.fail)
     osplatform.ensure_readable("/dev/sr0")
     osplatform.ensure_readable("D:")
+
+
+def test_a_node_that_left_is_not_a_permission_problem(mac: Path,
+                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    """The disc was ejected between the status and the check: no mount, no wait, no
+    "cannot read" - open_disc says there is no such file."""
+    commands: list[list[str]] = []
+    monkeypatch.setattr(osplatform.os, "access", access_answers(False))
+    monkeypatch.setattr(osplatform.os.path, "exists", no)
+    monkeypatch.setattr(osplatform.subprocess, "run", run_recorder(commands))
+    osplatform.ensure_readable("/dev/rdisk3")
+    assert commands == []
+
+
+def test_the_message_names_the_owner_and_mode(mac: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = os.stat_result((stat.S_IFCHR | 0o440, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+    monkeypatch.setattr(osplatform.os, "access", access_answers(False))
+    monkeypatch.setattr(osplatform.os.path, "exists", yes)
+
+    def stat_of(path: str) -> os.stat_result:
+        return root
+
+    monkeypatch.setattr(osplatform.os, "stat", stat_of)
+    monkeypatch.setattr(osplatform.subprocess, "run", run_recorder([]))
+    monkeypatch.setattr(osplatform.time, "sleep", no_sleep)
+    with pytest.raises(PermissionError, match=r"owner \w+:\w+, mode 0440"):
+        osplatform.ensure_readable("/dev/rdisk3")
