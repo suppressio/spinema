@@ -27,7 +27,7 @@ Le impostazioni predefinite funzionano: questa pagina serve solo se vuoi cambiar
 | [Porta DLNA/HTTP](#dlnaupnp-invece-di-samba) | `HTTP_PORT` | `--http-port` | `8201` |
 | [Accesso alla condivisione: ospite o password](#accesso-alla-condivisione-ospite-o-password) | `SMB_ACCESS`, `SMB_PASSWORD` | `install.sh --share-access`, `sudo spinema-share` | ospite |
 | [Titoli episodi online](#ricerca-online-degli-episodi) | `LOOKUP=on\|off` | `--lookup` | spento |
-| Punto di montaggio | — | `--mount` | `/srv/spinema/Disks`; Windows: `C:\Program Files\Spinema\share\Disks` |
+| Punto di montaggio | — | `--mount` | `/srv/spinema/Disks`; Windows: `C:\Program Files\Spinema\share\Disks`; macOS: `~/Spinema/Disks` |
 | [File di log del programma](#log) | — | `--log percorso` o `none` | `~/.local/state/spinema/spinema.log` |
 | [Log della pipeline](#log) | — | `--log-file` | `/tmp/bd3d-pipeline.log` |
 | [Log dei salti](#log) | — | `--debug` | spento |

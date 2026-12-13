@@ -536,8 +536,9 @@ def prepare_mount_point(mount: str) -> None:
         os.makedirs(mount)
     except FileExistsError as e:
         # a FUSE mount left by a crash: isdir() fails (ENOTCONN), mkdir says EEXIST
+        free = osplatform.unmount_hint(mount)
         raise SystemExit(f"cannot use {mount}: not a folder, or a mount left over from a crash? "
-                         f"Free it with 'fusermount3 -u {mount}' and start spinema again") from e
+                         f"Free it with '{free}' and start spinema again") from e
     except OSError as e:
         raise SystemExit(f"cannot create the mount point {mount}: {e.strerror}. Use a --mount "
                          "folder you can write to; with the .deb, log in again after being "

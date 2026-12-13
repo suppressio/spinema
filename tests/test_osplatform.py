@@ -914,3 +914,68 @@ def test_config_dir_on_windows_under_appdata(monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setattr(osplatform, "WINDOWS", True)
     monkeypatch.setenv("APPDATA", str(tmp_path))
     assert osplatform.default_config_dir() == tmp_path / "spinema"
+
+
+# ---- FUSE on macOS: macFUSE (#296) ------------------------------------------------------
+
+
+@pytest.fixture
+def macos(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", True)
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
+    monkeypatch.setattr(osplatform, "LINUX", False)
+
+
+@pytest.mark.usefixtures("macos")
+def test_default_mount_point_on_macos_is_in_the_home_folder(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """/srv cannot exist on macOS (a read-only system volume) and a mount point
+    must be a folder the user owns: Disks inside ~/Spinema, which File Sharing can share."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert osplatform.default_mount_point() == str(tmp_path / "Spinema" / "Disks")
+
+
+@pytest.mark.usefixtures("macos")
+def test_fuse_library_on_macos_is_left_to_mfusepy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """macFUSE ships libfuse 2 (libfuse.2.dylib, in /usr/local/lib) and mfusepy finds
+    it by itself (seen on macOS 14): no library is named, nothing raises."""
+    find = Mock()
+    monkeypatch.setattr(osplatform.ctypes.util, "find_library", find)
+    assert osplatform.fuse_library() is None
+    find.assert_not_called()
+
+
+@pytest.mark.usefixtures("macos")
+def test_force_unmount_on_macos_is_umount_force(monkeypatch: pytest.MonkeyPatch) -> None:
+    run = Mock()
+    monkeypatch.setattr(osplatform.subprocess, "run", run)
+    osplatform.force_unmount("/Users/u/Spinema/Disks")
+    run.assert_called_once_with(["umount", "-f", "/Users/u/Spinema/Disks"], check=False)
+
+
+@pytest.mark.usefixtures("macos")
+def test_fuse_install_hint_on_macos_names_macfuse_and_the_approval() -> None:
+    hint = osplatform.fuse_install_hint("samba")
+    assert "install macFUSE" in hint and "macfuse.github.io" in hint
+    assert "Privacy & Security" in hint            # the kernel extension must be allowed
+    assert hint.endswith("or use --share dlna")
+    assert "fuse3" not in hint and "WinFsp" not in hint
+
+
+@pytest.mark.parametrize(("name", "expected"), [
+    ("macos", "umount -f /m"),
+    ("linux", "fusermount3 -u /m"),
+])
+def test_unmount_hint(monkeypatch: pytest.MonkeyPatch, name: str, expected: str) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", name == "macos")
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
+    assert osplatform.unmount_hint("/m") == expected
+
+
+@pytest.mark.parametrize(("name", "expected"), [("macos", True), ("linux", False)])
+def test_fuse_loop_ends_by_unmount_on_macos_only(monkeypatch: pytest.MonkeyPatch,
+                                                 name: str, expected: bool) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", name == "macos")
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
+    assert osplatform.fuse_loop_ends_by_unmount() is expected

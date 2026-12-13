@@ -119,12 +119,16 @@ class Bd3dFS(mfusepy.Operations):
             return self._attr(e)
         return self._attr(self._entry(path))
 
-    def readdir(self, path: str, fh: int) -> list[str]:  # noqa: ARG002
+    def readdir(self, path: str, fh: int) -> list[tuple[str, dict[str, int], int]]:  # noqa: ARG002
+        """Every entry with its attributes, so with its inode: with use_ino a
+        names-only listing makes macFUSE show an empty directory (#290)."""
         e = self._entry(path)
         if not isinstance(e, Folder):
             raise mfusepy.FuseOSError(errno.ENOTDIR)
+        parent = self.tree.nodes.get(e.parent, e)
         children = sorted(self.tree.children_of(e.inode), key=lambda c: c.inode)
-        return [".", "..", *(c.name for c in children)]
+        return [(".", self._attr(e), 0), ("..", self._attr(parent), 0),
+                *((c.name, self._attr(c), 0) for c in children)]
 
     # with raw_fi, mfusepy hands open() the whole fuse_file_info, not the flags
     def open(self, path: str, fi: Any) -> int:  # noqa: ANN401  # pyright: ignore[reportIncompatibleMethodOverride]
@@ -206,7 +210,7 @@ def mount(tree: Tree, mount_point: str) -> None:
     global _mounted  # noqa: PLW0603  one mount per program
     if os.path.ismount(mount_point):
         raise SystemExit(f"{mount_point} is already in use: is spinema already running? "
-                         f"(if not: fusermount3 -u {mount_point})")
+                         f"(if not: {osplatform.unmount_hint(mount_point)})")
     m = _Mount(Bd3dFS(tree), mount_point)
     m.thread.start()
     while not m.fs.mounted.wait(0.1):
@@ -237,11 +241,13 @@ def serve(stop: threading.Event) -> None:
 
 def unmount() -> None:
     """Ends the FUSE loop; libfuse then unmounts (lazily, as Samba may still
-    hold files open)."""
+    hold files open). On macFUSE the other way round: unmounting ends the loop."""
     m = _mounted
     if m is None or not m.thread.is_alive():
         return
-    if m.fs.end_loop():
+    if osplatform.fuse_loop_ends_by_unmount():
+        osplatform.force_unmount(m.mount_point)       # macFUSE: the loop ends with the volume
+    elif m.fs.end_loop():
         # the loop sees the exit flag only with the next request: send one, a
         # lookup of a name that does not exist (never cached). In a thread: the
         # answer may never come, the connection just closes.

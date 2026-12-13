@@ -17,8 +17,6 @@ from unittest.mock import Mock
 
 import pytest
 
-if sys.platform == "darwin":
-    pytest.skip("FUSE on macOS is SPN#100", allow_module_level=True)
 try:
     import fuse_fs
 except (ImportError, OSError) as e:      # no libfuse3, or no WinFsp (mfusepy: OSError)
@@ -68,7 +66,14 @@ def test_file_system_operations(tmp_path: Path) -> None:
     assert errno_of(lambda: fs.getattr("/Blu-ray/missing.ts")) == errno.ENOENT
     # a name that is not UTF-8 reaches us with surrogates: not found
     assert errno_of(lambda: fs.getattr("/Blu-ray/Movie\udcff.ts")) == errno.ENOENT
-    assert fs.readdir("/Blu-ray", 0) == [".", "..", "Movie.ts", "Movie.srt"]
+    # every entry comes with its inode: with use_ino a names-only listing is an
+    # EMPTY directory on macFUSE (#290); "." and ".." are the folder and its parent
+    listing = fs.readdir("/Blu-ray", 0)
+    assert [name for name, _attrs, _offset in listing] == [".", "..", "Movie.ts", "Movie.srt"]
+    inodes = {name: attrs["st_ino"] for name, attrs, _offset in listing}
+    assert inodes["Movie.ts"] == movie.inode and inodes["Movie.srt"] == sidecar.inode
+    assert inodes["."] == fs.getattr("/Blu-ray")["st_ino"] and inodes[".."] == ROOT_ID
+    assert all(attrs["st_mode"] and offset == 0 for _name, attrs, offset in listing)
     assert errno_of(lambda: fs.readdir("/Blu-ray/Movie.ts", 0)) == errno.ENOTDIR
     # movies bypass the page cache (their bytes can change), subtitles do not
     f = fi()
@@ -398,3 +403,56 @@ def test_a_real_mount(tmp_path: Path) -> None:
         if server.poll() is None:
             server.kill()
             subprocess.run(["fusermount3", "-u", "-z", str(mount)], check=False)
+
+
+def _running_mount(monkeypatch: pytest.MonkeyPatch, ends_on: threading.Event) -> Any:  # noqa: ANN401
+    """A _Mount whose loop thread is alive until `ends_on` is set, with a file system
+    that records end_loop()."""
+    m = fuse_fs._Mount(Bd3dFS(Tree()), "/mnt/Disks")  # pyright: ignore[reportPrivateUsage]
+    m.thread = threading.Thread(target=ends_on.wait, daemon=True)
+    m.thread.start()
+    m.fs.end_loop = Mock(return_value=True)  # type: ignore[method-assign]
+    monkeypatch.setattr(fuse_fs, "_mounted", m)
+    return m
+
+
+def test_unmount_on_macos_unmounts_the_volume_and_nothing_else(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """macFUSE (#296): the loop ends when the volume is unmounted. fuse_exit and a
+    request to wake it took 120 s, and with the exit flag set `umount` itself hung
+    (macOS 14, macFUSE 5.5): neither is done."""
+    ends_on = threading.Event()
+    m = _running_mount(monkeypatch, ends_on)
+    unmounted: list[str] = []
+
+    def force_unmount(mount_point: str) -> None:
+        unmounted.append(mount_point)
+        ends_on.set()                     # the loop ends once the volume is gone
+
+    lookups = Mock()
+    monkeypatch.setattr(osplatform, "fuse_loop_ends_by_unmount", lambda: True)
+    monkeypatch.setattr(osplatform, "force_unmount", force_unmount)
+    monkeypatch.setattr(fuse_fs.os.path, "exists", lookups)
+    fuse_fs.unmount()
+    assert unmounted == ["/mnt/Disks"]
+    m.fs.end_loop.assert_not_called()
+    lookups.assert_not_called()
+
+
+def test_unmount_elsewhere_ends_the_loop_with_a_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """libfuse3 and WinFsp see the exit flag with the next request: one is sent, and
+    nothing is unmounted while the loop stops by itself."""
+    ends_on = threading.Event()
+    m = _running_mount(monkeypatch, ends_on)
+    unmounted = Mock()
+
+    def lookup(path: str) -> bool:
+        ends_on.set()
+        return False
+
+    monkeypatch.setattr(osplatform, "fuse_loop_ends_by_unmount", lambda: False)
+    monkeypatch.setattr(osplatform, "force_unmount", unmounted)
+    monkeypatch.setattr(fuse_fs.os.path, "exists", lookup)
+    fuse_fs.unmount()
+    m.fs.end_loop.assert_called_once_with()
+    unmounted.assert_not_called()

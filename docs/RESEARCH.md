@@ -835,3 +835,25 @@ What the code does with it:
 - A BDMV or AVCHD structure burned on a DVD is `IODVDMedia` too, so libbluray would be handed the raw device: not tried. `open_disc` tries libbluray first on every disc, so each DVD makes one libbluray attempt on the raw node before the DVD reader; an error there only falls through.
 - No libdvdread or Python read through `/dev/rdiskN` was run (the user cannot open the node, above); only `dd` was. `dvd.video_ts_sizes()` reads ISO9660 directory records with `read(length)`, which works on the raw node only if each length is a multiple of 512 or 2048 (inferred from the format, not run).
 - Whether MakeMKV's Mac library needs the MakeMKV app to be registered (a beta key) to decrypt: the Linux and Windows libraries do, and the same is expected here (unverified; the key is the user's).
+
+
+## macOS FUSE adapter on macFUSE
+
+> Recorded on 2026-12-13 for [#296](https://github.com/suppressio/spinema/issues/296) on the `macos-sonoma` virtual machine (macOS 14.8.9, Intel), macFUSE 5.5.0 (kernel backend), Python 3.12.8 from python.org, Spinema's own `Bd3dFS` and `fuse_fs.mount()` over a tree with a 1 GiB file whose bytes depend only on the offset, shared with File Sharing and read from another machine.
+
+| Observed (macOS 14.8.9, macFUSE 5.5.0) | Rests on |
+|---|---|
+| `fuse_fs.mount()` mounts on macFUSE through the vendored mfusepy with the options Spinema passes everywhere (`ro`, `allow_other`, `use_ino`, `entry_timeout`, `attr_timeout`, `uid`, `gid`, `fsname`); no library path is needed (mfusepy loads `/usr/local/lib/libfuse.2.dylib`) | verified |
+| With `readdir` returning an `st_ino` per entry the folders list their files; this is the fix of #290's finding | verified |
+| Listing, sizes, a 19-byte file, 26 seeks of 64 KiB (every byte checked, first and last block included) and a read past the end, through File Sharing (SMB), from another machine; 256 MiB sequential at 142 MB/s | verified |
+| `fuse_exit` plus a lookup of a missing name (what Linux and Windows need to end the loop): the lookup returned after **120 s**, and `os.path.ismount()` on the mount point blocked meanwhile | verified |
+| `umount` of the volume, with the loop still running: the loop ends in 0.0 s, with or without `-f`; after `fuse_exit`, `umount -f` **hung** (over 60 s) | verified (three runs; the cause, that the daemon no longer answers with the exit flag set, is inferred) |
+| macFUSE prints `fuse: forking a threaded process is unsafe` and Objective-C duplicate-class warnings on stderr when it mounts | verified, harmless |
+
+What the code does: `readdir` returns `(name, attributes, 0)` for every entry, `.` and `..` included, on every platform. The default mount point on macOS is `~/Spinema/Disks` (`/srv` cannot exist on the read-only system volume and a mount point must be a folder the user owns). `fuse_library()` is `None` on macOS, as on Windows. `unmount()` unmounts the volume with `umount -f` on macOS and sends no wake-up request. `fuse_install_hint()` names macFUSE and the approval of its system extension.
+
+### Gaps
+
+- `direct_io` through Spinema's `open()` on a growing file over SMB was not run again here; it was verified at the macFUSE level in the check above (#290).
+- Apple Silicon, the FSKit backend and macOS 15 and later: not tried.
+- Starting the whole program (`bd3d_fs.py` with a disc) on macOS, and its shutdown with Ctrl+C: only the file system and its unmount were run. The libraries and drive events are in other sub-issues of #97.

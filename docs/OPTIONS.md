@@ -27,7 +27,7 @@ The defaults work: you only need this page to change what the share offers (lang
 | [DLNA/HTTP port](#dlnaupnp-instead-of-samba) | `HTTP_PORT` | `--http-port` | `8201` |
 | [Share access: guest or password](#share-access-guest-or-password) | `SMB_ACCESS`, `SMB_PASSWORD` | `install.sh --share-access`, `sudo spinema-share` | guest |
 | [Online episode titles](#online-episode-lookup) | `LOOKUP=on\|off` | `--lookup` | off |
-| Mount point | — | `--mount` | `/srv/spinema/Disks`; Windows: `C:\Program Files\Spinema\share\Disks` |
+| Mount point | — | `--mount` | `/srv/spinema/Disks`; Windows: `C:\Program Files\Spinema\share\Disks`; macOS: `~/Spinema/Disks` |
 | [Program log file](#logs) | — | `--log path` or `none` | `~/.local/state/spinema/spinema.log` |
 | [Pipeline log](#logs) | — | `--log-file` | `/tmp/bd3d-pipeline.log` |
 | [Jump log](#logs) | — | `--debug` | off |
