@@ -42,6 +42,10 @@ def recorder(into: list[str]) -> Callable[..., None]:
     return record
 
 
+def no_sleep(seconds: float) -> None:
+    return None
+
+
 def yes(path: str) -> bool:
     return True
 
@@ -378,3 +382,56 @@ class RawNode(type(Path())):
 def test_a_dvd_on_the_raw_device_is_taken_for_a_drive(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(osplatform, "MACOS", True)
     assert sources.is_bluray(RawNode("/dev/rdisk3")) is True
+
+
+# ---- the user may not read the disc's device node ---------------------------------------
+
+
+def access_answers(*answers: bool) -> Callable[[str, int], bool]:
+    remaining = list(answers)
+
+    def access(path: str, mode: int) -> bool:
+        return remaining.pop(0) if len(remaining) > 1 else remaining[0]
+    return access
+
+
+def test_a_readable_node_asks_nothing(mac: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    commands: list[list[str]] = []
+    monkeypatch.setattr(osplatform.os, "access", access_answers(True))
+    monkeypatch.setattr(osplatform.subprocess, "run", run_recorder(commands))
+    osplatform.ensure_readable("/dev/rdisk3")
+    assert commands == []
+
+
+def test_an_unreadable_node_asks_for_a_mount_as_the_user(
+        mac: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A mount hands the node to the user: asked on the block device, no privilege,
+    and the node is read again afterwards."""
+    commands: list[list[str]] = []
+    monkeypatch.setattr(osplatform.os, "access", access_answers(False, False, True))
+    monkeypatch.setattr(osplatform.subprocess, "run", run_recorder(commands))
+    monkeypatch.setattr(osplatform.time, "sleep", no_sleep)
+    osplatform.ensure_readable("/dev/rdisk3")
+    assert commands == [["diskutil", "mount", "/dev/disk3"]]
+
+
+def test_a_node_nobody_hands_over_says_what_to_do(mac: Path,
+                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    commands: list[list[str]] = []
+    monkeypatch.setattr(osplatform.os, "access", access_answers(False))
+    monkeypatch.setattr(osplatform.subprocess, "run", run_recorder(commands))
+    monkeypatch.setattr(osplatform.time, "sleep", no_sleep)
+    with pytest.raises(PermissionError) as raised:
+        osplatform.ensure_readable("/dev/rdisk3")
+    message = str(raised.value)
+    assert message.startswith("/dev/rdisk3: this user cannot read the disc")
+    assert "operator" in message and "dseditgroup" in message and "mounted" in message
+    assert "system disk" in message          # the cost of the group is said
+
+
+def test_the_readable_check_is_for_macos_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", False)
+    monkeypatch.setattr(osplatform.os, "access", access_answers(False))
+    monkeypatch.setattr(osplatform.subprocess, "run", pytest.fail)
+    osplatform.ensure_readable("/dev/sr0")
+    osplatform.ensure_readable("D:")

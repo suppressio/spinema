@@ -52,6 +52,7 @@ from osplatform import (
     disc_path,
     drive_events,
     drive_status,
+    ensure_readable,
     is_disc_device,
     list_drives,
     media_generation,
@@ -202,6 +203,7 @@ def _watch_drive_changes(device: str, library: Shelf, audio_langs: list[str] | N
             # show up as a change on the next poll (#282)
             seen = media_generation(device)
             try:
+                ensure_readable(opened_at)    # macOS: the user may not read the node
                 found = open_disc(opened_at, audio_langs, lookup_enabled=lookup_enabled)
                 with library_changing:
                     if stop.is_set():    # stopped while the disc was read: main() is

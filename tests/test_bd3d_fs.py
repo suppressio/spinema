@@ -409,6 +409,60 @@ def test_watch_drive_reports_a_retry(monkeypatch: pytest.MonkeyPatch, tmp_path: 
         ("ready", False)]
 
 
+def test_watch_drive_reports_a_disc_the_user_cannot_read(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """macOS (#295): the disc's device node may be root:operator. The reason is
+    reported (it tells what to do) and the next attempt asks again."""
+    statuses = iter([DriveStatus.DISC] * 3)
+
+    class NoMoreStatusError(Exception):
+        pass
+
+    def status(device: str) -> DriveStatus:
+        try:
+            return next(statuses)
+        except StopIteration:
+            raise NoMoreStatusError from None
+
+    answers = iter([PermissionError("/dev/rdisk3: this user cannot read the disc"), None])
+    checked: list[str] = []
+
+    def ensure_readable(node: str) -> None:
+        checked.append(node)
+        answer = next(answers)
+        if answer is not None:
+            raise answer
+
+    def open_disc(device: str, langs: list[str] | None, *,
+                  lookup_enabled: bool = False) -> list[Source]:
+        return [DiscSource(str(tmp_path / "d"))]
+
+    class Lib:
+        def add(self, source: Source) -> list[FileEntry]:
+            return []
+
+    monkeypatch.setattr(bd3d_fs, "drive_status", status)
+    monkeypatch.setattr(bd3d_fs, "ensure_readable", ensure_readable)
+    monkeypatch.setattr(bd3d_fs, "open_disc", open_disc)
+
+    def disc_path(device: str) -> str:
+        return "/dev/rdisk3"
+
+    monkeypatch.setattr(bd3d_fs, "disc_path", disc_path)
+    monkeypatch.setattr(bd3d_fs, "RETRY_AFTER", 3)
+    recorder = RecordingStatus(tmp_path / "status.json")
+    fake_stop = FakeStop()
+    monkeypatch.setattr(bd3d_fs.time, "monotonic", lambda: fake_stop.now)
+    with pytest.raises(NoMoreStatusError):
+        bd3d_fs.watch_drive("IOService:/drive", cast("Shelf", Lib()), None, False, recorder,
+                            cast("threading.Event", fake_stop))
+    assert checked == ["/dev/rdisk3", "/dev/rdisk3"]
+    assert [(r.state, r.retrying) for r in recorder.reports] == [
+        ("empty", False), ("scanning", False), ("error", True), ("scanning", False),
+        ("ready", False)]
+    assert "cannot read the disc" in (recorder.reports[2].message or "")
+
+
 def test_status_heartbeat_until_stopped(tmp_path: Path) -> None:
     """#250: the file is rewritten every HEARTBEAT seconds until the program stops."""
     beats: list[None] = []
