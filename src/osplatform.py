@@ -923,12 +923,9 @@ def ensure_readable(node: str) -> None:
         if os.access(node, os.R_OK):
             return
         time.sleep(0.2)
-    import grp  # noqa: PLC0415 (Unix only; this runs on macOS)
-    import pwd  # noqa: PLC0415
     try:
-        st = os.stat(node)
-        owner = f"{pwd.getpwuid(st.st_uid).pw_name}:{grp.getgrgid(st.st_gid).gr_name}"
-        mode = f"{stat.S_IMODE(st.st_mode):04o}"
+        owner = f"{Path(node).owner()}:{Path(node).group()}"
+        mode = f"{stat.S_IMODE(os.stat(node).st_mode):04o}"
     except (OSError, KeyError):
         owner, mode = "unknown", "unknown"
     # the status file and the tray show the exception: short; the way out goes in the log
