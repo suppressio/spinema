@@ -1,8 +1,8 @@
 🌐 [English](RESEARCH.md) | **Italiano**
 
-# Ricerca: playlist Blu-ray, scelta dei titoli, adapter FUSE, port per Windows
+# Ricerca: playlist Blu-ray, scelta dei titoli, adapter FUSE, port per Windows e macOS
 
-> Note di ricerca, raccolte il 2026-10-10 e il 2026-10-13 mentre si costruiva la scelta dei titoli per i Blu-ray con più episodi. Fatti sul formato delle playlist Blu-ray e su come altri programmi scelgono i titoli, ciascuno con la sua fonte; il formato non è pubblico, quindi vengono da documentazione ricostruita (reverse engineering), codice sorgente e forum. Il *Riepilogo* è la versione breve, le sezioni dopo contengono i risultati completi. Le citazioni testuali dalle fonti restano in inglese. Il codice che si basa su un risultato cita questo file (per esempio `src/sources.py`, Q4). Le ultime due sezioni sono argomenti a parte, con le loro fonti: *L'adapter FUSE*, misurato il 2026-11-03, e *Il port per Windows*, raccolto il 2026-11-20/21, con la scansione antivirus all'apertura aggiunta il 2026-11-26.
+> Note di ricerca, raccolte il 2026-10-10 e il 2026-10-13 mentre si costruiva la scelta dei titoli per i Blu-ray con più episodi. Fatti sul formato delle playlist Blu-ray e su come altri programmi scelgono i titoli, ciascuno con la sua fonte; il formato non è pubblico, quindi vengono da documentazione ricostruita (reverse engineering), codice sorgente e forum. Il *Riepilogo* è la versione breve, le sezioni dopo contengono i risultati completi. Le citazioni testuali dalle fonti restano in inglese. Il codice che si basa su un risultato cita questo file (per esempio `src/sources.py`, Q4). Le ultime tre sezioni sono argomenti a parte, con le loro fonti: *L'adapter FUSE*, misurato il 2026-11-03, *Il port per Windows*, raccolto il 2026-11-20/21, con la scansione antivirus all'apertura aggiunta il 2026-11-26, e *Il port per macOS*, raccolto il 2026-12-13 (solo ricerca a tavolino).
 
 ## Riepilogo
 
@@ -644,7 +644,7 @@ Sì: su libfuse3 mfusepy serve i file come faceva pyfuse3, senza perdere niente 
 ### Lacune
 
 - Non ancora provato con Samba e un player su hardware vero, né su Debian 13/Ubuntu 24.04 (libfuse 3.14, il cui `fuse_config` mfusepy gestisce a parte).
-- macOS (macFUSE, FUSE-T): issue a parte. Windows (WinFsp): vedi *Il port per Windows* più sotto.
+- macOS (macFUSE, FUSE-T): vedi *Il port per macOS* più sotto. Windows (WinFsp): vedi *Il port per Windows* più sotto.
 
 ### Fonti
 
@@ -714,3 +714,50 @@ Verificato sulla stessa VM Windows 11 mentre si costruiva l'installer ([#232](ht
 - [FFmpeg: libavformat/file.c](https://github.com/FFmpeg/FFmpeg/blob/master/libavformat/file.c) (`pipe:`, `fd:`, `handle:`)
 - [FFmpeg: libavformat/tcp.c](https://github.com/FFmpeg/FFmpeg/blob/master/libavformat/tcp.c) (`listen`, `listen_timeout`)
 - [Microsoft: New-MpPerformanceRecording](https://learn.microsoft.com/powershell/module/defenderperformance/new-mpperformancerecording) (le scansioni di Defender: cosa, perché, quale processo)
+
+## Il port per macOS: condivisione e backend FUSE
+
+> Raccolto il 2026-12-13 per la [#95](https://github.com/suppressio/spinema/issues/95), l'approccio del port per macOS ([#9](https://github.com/suppressio/spinema/issues/9)): ricerca su note di rilascio, wiki e issue tracker di macFUSE e FUSE-T, sul `src/mfusepy.py` del repo e sui forum di Apple. **Non c'era un Mac: nulla di quanto segue è stato eseguito su macOS.** Il VITURE 3D Player legge SMB solo sulla porta 445, quindi la domanda è come i file virtuali lo raggiungano da un Mac.
+
+### In breve
+
+Nessuna fonte risponde alla domanda che decide il percorso: **la Condivisione file di macOS (il server SMB di Apple) può condividere una cartella di un volume FUSE?** Solo un Mac può dirlo. La ricerca chiude il resto: FUSE-T è scartato (non rispetta `direct_io`, che serve al passaggio animazione di caricamento → film, e ogni volume FUSE-T è un montaggio di rete); macFUSE è il backend da provare; mfusepy carica già la libfuse 2 di macFUSE e per questo non va modificato. Se la Condivisione file non riesce a servire il volume, resta il ripiego dell'issue: solo DLNA su macOS.
+
+### Risultati
+
+| | macFUSE, backend kernel | macFUSE, backend FSKit | FUSE-T (NFS, SMB o FSKit) |
+|---|---|---|---|
+| Come monta | estensione del kernel (API VFS) | estensione FSKit in user space, `-o backend=fskit`; macOS 15.4+ per i volumi locali, macOS 26 per quelli non locali (il default) | un server su loopback parla NFSv4 o SMB3 con macOS, che lo monta come volume di rete; FSKit su macOS 26+ |
+| Cosa deve fare l'utente | consentire la kext; su Apple Silicon anche abilitare le kext di terze parti dalla Recovery | installare il pacchetto | installare il pacchetto o `brew` |
+| Condiviso dalla Condivisione file | un indizio indiretto: leggere via SMB un file di un mount rclone mandava in panic macOS 14, risolto in macFUSE 4.6.0 | nessuna fonte | nessuna fonte |
+| `direct_io` | rispettato; niente `mmap`, quindi Anteprima non apre quei file | non documentato | [fuse-t#96](https://github.com/macos-fuse-t/fuse-t/issues/96): `direct_io`, `max_read` e `max_readahead` non fanno nulla; aperta, senza risposta |
+| Limiti noti | nessuno per questo uso | più lento del backend kernel; la maggior parte delle opzioni di montaggio «non ancora implementate»; dalla 5.5.0 una risposta di lettura vuota diventa `EIO` | le letture arrivano al file system fuori ordine e a pezzi da 32 KiB (fuse-t#97, «una stranezza di NFS» secondo il maintainer); dati e dimensione vecchi dopo che un file cambia (fuse-t#139); corruzione di dati e kernel panic nel client NFS di Apple (fuse-t#45, #109) |
+| mfusepy 3.1.1 | funziona (`Darwin-MacFuse`, FUSE 2) | dedotto funzionante con libfuse 2 (macFUSE 5.2.0 monta con `MFMount.framework` anche in `libfuse`); mfusepy rifiuta libfuse 3 fuori da Linux | carica `libfuse-t.dylib` per ultima; FUSE 2 |
+| Licenza | in stile BSD; il binario distribuito insieme a software commerciale richiede un permesso | uguale | gratis per uso personale, licenza commerciale per includerlo |
+
+- **Le prove sulla condivisione sono poche.** macFUSE 4.6.0 elenca «kernel panic su macOS 14 quando un volume macFUSE è condiviso via SMB» ([note di rilascio](https://github.com/macfuse/macfuse/releases/tag/macfuse-4.6.0)). La segnalazione ([#982](https://github.com/macfuse/macfuse/issues/982)) dice che leggere via SMB un file di un mount rclone mandava in panic il Mac; il maintainer: «SMB seems to be passing an undocumented flag to macFUSE». Quindi il server SMB di Apple ha raggiunto un volume macFUSE (dedotto; la segnalazione non dice come la cartella fosse condivisa). I thread più vecchi sono in disaccordo: nel 2012 uno sviluppatore non riusciva a condividere un mount né via SMB né via AFP, nel 2013 un altro scrisse che il server di Apple «non può ricondividere una condivisione di rete esistente» (un'ipotesi), nel 2014 un terzo condivise una sottocartella via AFP, in pratica in sola lettura ([gruppo osxfuse](https://groups.google.com/g/osxfuse-group/c/lq_6yTpMOkw)). Tutto su OS X 10.7–10.9 e con AFP; nessuna fonte prova il backend FSKit o macOS 26.
+- **macFUSE marca i suoi volumi «non locali» per default**; l'opzione `local` lo cambia ed è documentata come sperimentale ([opzioni di montaggio](https://github.com/macfuse/macfuse/wiki/Mount-Options)). Il backend FSKit ha `local` dalla 5.1.0, e la 5.5.0 corregge come tali volumi compaiono nel Finder. Se la Condivisione file se ne accorga non si sa.
+- **FUSE-T è un montaggio di rete per progetto:** «converts between FUSE protocol and NFS/SMB/FSKit and let macOS mount a network volume instead of a kernel filesystem» ([README](https://github.com/macos-fuse-t/fuse-t)). Ricondividere un volume di rete è il caso che il post del 2013 ipotizza bloccato da Apple; non verificato. `direct_io` che non funziona ([#96](https://github.com/macos-fuse-t/fuse-t/issues/96)) basta a scartarlo: senza, il passaggio animazione di caricamento → film non funziona (vedi *Il port per Windows* sopra).
+- **`direct_io` nel backend kernel di macFUSE** salta la cache dei buffer e disattiva `mmap` ([opzioni di montaggio](https://github.com/macfuse/macfuse/wiki/Mount-Options), [macfuse#628](https://github.com/macfuse/macfuse/issues/628)). `smbd`, che legge con `read()`, non ne risente (dedotto); un player sul Mac stesso che fa `mmap` del file sì, e non è un caso d'uso qui.
+- **Il backend FSKit e i file che cambiano dimensione:** la 5.5.0 «mitiga un problema di corruzione dei dati in FSKit su macOS 26 e 27 rifiutando con `EIO` le risposte `FUSE_READ` vuote… Questo ripiego può causare errori di lettura quando la dimensione di un file cambia da remoto» ([note di rilascio](https://github.com/macfuse/macfuse/releases/tag/macfuse-5.5.0)). I file di Spinema cambiano byte (e dimensione) tra una lettura e l'altra, quindi va provato.
+- **mfusepy.** Cerca con `find_library` `fuse4x`, `osxfuse`, `fuse`, poi `fuse-t`; macFUSE installa `/usr/local/lib/libfuse.2.dylib`, quindi `fuse` la trova (dedotto). Passa al suo codice `Darwin-MacFuse` quando la libreria ha `macfuse_version`, e rifiuta libfuse 3 fuori da Linux (`fuse_fs.py` la punta lì su libfuse 3). L'opzione `-o backend=fskit` «è supportata solo con libfuse3» nelle note di macFUSE 5.1.0, ma la 5.2.0 ha aggiunto la nuova API di montaggio anche a `libfuse`; non verificato con mfusepy.
+- **Samba sulla porta 445 (ultima risorsa nell'issue).** Da macOS Mojave un processo non root può legarsi a un indirizzo jolly sotto la 1024; un indirizzo singolo richiede ancora root ([Apple DTS, forum sviluppatori](https://developer.apple.com/forums/thread/674179)). La 445 in sé non è stata provata, e la Condivisione file deve essere spenta.
+
+### Lacune
+
+- **Tutto ciò che riguarda Condivisione file e FUSE richiede un Mac.** Una prova risponde: montare un volume con macFUSE (backend kernel, FSKit con e senza `local`), aggiungere una sua cartella in *Impostazioni di Sistema → Generali → Condivisione → Condivisione file*, leggere un file da un'altra macchina con `smbclient`, farlo cambiare come fa l'animazione di caricamento, poi aprirlo nel VITURE 3D Player. È un'issue a parte, aperta solo su richiesta (vedi #95).
+- Se il backend FSKit rispetti `direct_io` (`FOPEN_DIRECT_IO`), serva letture da 1 MiB e più e regga un file che cresce tra una lettura e l'altra: non si sa.
+- Se libfuse 2 su macFUSE 5.x monti con `backend=fskit` tramite mfusepy: non si sa.
+- La documentazione di Apple non dice nulla su quali volumi la Condivisione file accetti ([Apple: configurare la condivisione file](https://support.apple.com/guide/mac-help/set-up-file-sharing-on-mac-mh17131/mac)); quanto sappiamo viene dalle segnalazioni sopra.
+
+### Fonti
+
+- [macFUSE: note di rilascio](https://github.com/macfuse/macfuse/releases) (4.6.0, 5.0.0, 5.1.0, 5.2.0, 5.3.0, 5.5.0)
+- [wiki di macFUSE: FUSE Backends](https://github.com/macfuse/macfuse/wiki/FUSE-Backends), [Getting Started](https://github.com/macfuse/macfuse/wiki/Getting-Started), [Mount Options](https://github.com/macfuse/macfuse/wiki/Mount-Options)
+- [macFUSE: LICENSE.txt](https://github.com/macfuse/macfuse/blob/master/LICENSE.txt)
+- [macfuse#982](https://github.com/macfuse/macfuse/issues/982) (panic leggendo un mount via SMB), [macfuse#628](https://github.com/macfuse/macfuse/issues/628) (`direct_io` e `mmap`), [macfuse#1075](https://github.com/macfuse/macfuse/issues/1075) (il maintainer sul progetto di FUSE-T)
+- [FUSE-T: README](https://github.com/macos-fuse-t/fuse-t), [licenza](https://www.fuse-t.org/)
+- [fuse-t#45](https://github.com/macos-fuse-t/fuse-t/issues/45), [#96](https://github.com/macos-fuse-t/fuse-t/issues/96), [#97](https://github.com/macos-fuse-t/fuse-t/issues/97), [#109](https://github.com/macos-fuse-t/fuse-t/issues/109), [#139](https://github.com/macos-fuse-t/fuse-t/issues/139)
+- [gruppo osxfuse: samba/smb share a osxfuse mount (2012–2014)](https://groups.google.com/g/osxfuse-group/c/lq_6yTpMOkw)
+- [forum sviluppatori Apple: binding on privileged ports on macOS](https://developer.apple.com/forums/thread/674179)
+- [mfusepy su GitHub](https://github.com/mxmlnkn/mfusepy)
