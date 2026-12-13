@@ -996,6 +996,10 @@ def default_mount_point() -> str:
     On Windows a mount folder cannot be shared, its parent can (#102)."""
     if WINDOWS:
         return str(_windows_install_dir() / "share" / "Disks")
+    if MACOS:
+        # /srv cannot exist (a read-only system volume) and a mount point must be a
+        # folder the user owns: Disks inside ~/Spinema, which File Sharing can share
+        return str(Path.home() / "Spinema" / "Disks")
     return "/srv/spinema/Disks"
 
 
@@ -1009,8 +1013,9 @@ def fuse_creates_mount_point() -> bool:
 def fuse_library() -> str | None:
     """The FUSE library for mfusepy (FUSE_LIBRARY_PATH): libfuse3 by name, as
     mfusepy picks libfuse 2 when both are installed. None on Windows, where
-    mfusepy finds WinFsp's DLL from the registry."""
-    if WINDOWS:
+    mfusepy finds WinFsp's DLL from the registry, and on macOS, where macFUSE
+    ships libfuse 2 only and mfusepy finds it (seen on macOS 14, macFUSE 5.5)."""
+    if WINDOWS or MACOS:
         return None
     path = ctypes.util.find_library("fuse3")
     if path is None:
@@ -1029,16 +1034,34 @@ def fuse_owner() -> tuple[int, int]:
 
 def force_unmount(mount_point: str) -> None:
     """Unmount a FUSE mount whose loop did not stop. Lazily on Linux (Samba may
-    hold files open). Nothing on Windows: WinFsp has no such command, and its
-    volume goes with the process."""
-    if not WINDOWS:
+    hold files open). `umount -f` on macOS. Nothing on Windows: WinFsp has no
+    such command, and its volume goes with the process."""
+    if MACOS:
+        subprocess.run(["umount", "-f", mount_point], check=False)
+    elif not WINDOWS:
         subprocess.run(["fusermount3", "-u", "-z", mount_point], check=False)
+
+
+def fuse_loop_ends_by_unmount() -> bool:
+    """Whether the FUSE loop ends when the volume is unmounted, and only then. macFUSE:
+    fuse_exit and a request to wake the loop took 120 s, and with the exit flag set
+    `umount` itself hung (macOS 14, macFUSE 5.5); unmounting alone ends it at once.
+    libfuse3 and WinFsp see the exit flag with the next request."""
+    return MACOS
+
+
+def unmount_hint(mount_point: str) -> str:
+    """The command that frees a mount left behind by a crash, for error messages."""
+    return f"umount -f {mount_point}" if MACOS else f"fusermount3 -u {mount_point}"
 
 
 def fuse_install_hint(share: str) -> str:
     """How to get FUSE, for the error when it is missing."""
     if WINDOWS:
         return "install WinFsp (https://winfsp.dev), or use --share dlna"
+    if MACOS:
+        return ("install macFUSE (https://macfuse.github.io), allow its system extension in "
+                "System Settings > Privacy & Security and restart, or use --share dlna")
     return f"run scripts/install.sh --share {share}, install fuse3, or use --share dlna"
 
 
