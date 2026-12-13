@@ -785,8 +785,9 @@ def _play_all_order(titles: list[bluray.Title], items_by_playlist: dict[str, lis
 
 def _movie_title(path: str, disc: bluray.Disc, info: bluray.DiscInfo,
                  audio_langs: list[str] | None = None
-                 ) -> tuple[bluray.Title, list[PlayItem], bool]:
-    """The movie on a Blu-ray: (title, its play items, 2D?). The longest title whose
+                 ) -> tuple[bluray.Title, list[PlayItem], bool, list[list[PlayItem]]]:
+    """The movie on a Blu-ray: (title, its play items, 2D?, the play items of every
+    variant of it, the title's own first). The longest title whose
     clips all have an MVC dependent view when the disc is 3D, else the longest one.
     #280: among playlists with the same play items (region variants of one movie,
     each listing only its market's audio tracks), the one that offers the most of
@@ -818,7 +819,7 @@ def _movie_title(path: str, disc: bluray.Disc, info: bluray.DiscInfo,
 
     variants = [r for r in readable if content(r[1]) == content(movie[1])]
     title, items = max(variants, key=lambda r: offered(r[1]))    # the first on a tie
-    return title, items, not in_3d
+    return title, items, not in_3d, [items, *(r[1] for r in variants if r[1] is not items)]
 
 
 def _apply_uniform_lang_label(sources: Sequence[Source]) -> None:
@@ -1035,9 +1036,9 @@ class BlurayDiscSource(DiscSource):
                 # specific title supplied by all_on() for a multi-episode disc
                 items = parse_mpls(disc.read_file(f"BDMV/PLAYLIST/{_title.playlist}.mpls"))
                 self.two_d = not info.has_3d or not (items and all(it.dep_clip for it in items))
-                title = _title
+                title, variants = _title, [items]
             else:
-                title, items, self.two_d = _movie_title(path, disc, info, audio_langs)
+                title, items, self.two_d, variants = _movie_title(path, disc, info, audio_langs)
             self.playlist: str = title.playlist
             self.items: list[PlayItem] = items
             self.clips: dict[str, tuple[Clip, Clip | None]] = {}
@@ -1067,7 +1068,10 @@ class BlurayDiscSource(DiscSource):
 
         self.subs = list(_first_per_lang(items[0].subs))
         chosen_audio = _pick_audio(items[0].audio, audio_langs, log_as=self.name)
-        self.all_audio_langs = list(dict.fromkeys(a.lang for a in items[0].audio))
+        # of every variant of the movie, so a language only a market's playlist lists
+        # (#280) is still offered by the tray
+        self.all_audio_langs = list(dict.fromkeys(
+            a.lang for v in variants if v for a in v[0].audio))
         self.audio_pids = [a.pid for a in chosen_audio]
         self.audio_langs = [a.lang for a in chosen_audio]
         self.audio_desc = ", ".join(f"{a.pid:#x} {a.lang} {a.codec}"

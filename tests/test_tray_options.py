@@ -1,10 +1,25 @@
 """tray_options.py: the tray's Options menu read from and written to options.txt
 (#275): the file and the menu always say the same thing."""
+from pathlib import Path
+
 import pytest
 
 import tray_model
 from tray_model import Entry
-from tray_options import Options, apply, options_menu, parse, pending, system_lang, update
+from tray_options import (
+    DISC,
+    Options,
+    Seen,
+    apply,
+    load_seen,
+    merge_seen,
+    options_menu,
+    parse,
+    pending,
+    save_seen,
+    system_lang,
+    update,
+)
 
 EN = tray_model.texts("en")
 
@@ -120,7 +135,8 @@ def _flat(entry: Entry) -> dict[str, Entry]:
 
 def test_options_menu() -> None:
     menu = options_menu(Options(share="dlna", audio_lang=("ita",), subs=()), EN,
-                        system="ita", disc_audio=("eng", "hun"), disc_subs=("deu",))
+                        system="ita", seen=Seen(("eng", "hun"), ("deu",)),
+                        disc_audio=("eng", "hun"), disc_subs=("deu",))
     entries = _flat(menu)
     assert menu.label == "Options"
     assert [e.label for e in menu.children if e.key != "-"] == [
@@ -132,18 +148,21 @@ def test_options_menu() -> None:
     assert not entries["opt:share:dlna"].enabled
     assert entries["opt:audio_files:per-language"].radio
     assert entries["opt:audio_files:per-language"].checked
-    # system language, English, the chosen ones, then the disc's: each once
+    # system language, English, the chosen ones, then the ones seen on discs: each
+    # once, and the ones on the disc in the drive carry the disc mark
     audio = next(e for e in menu.children if e.label == "Audio languages")
     assert [(e.label, e.checked) for e in audio.children] == [
-        ("All", False), ("ITA", True), ("ENG", False), ("HUN", False)]
+        ("All", False), ("ITA", True), (f"{DISC} ENG", False), (f"{DISC} HUN", False)]
     subs = next(e for e in menu.children if e.label == "Subtitles")
     assert [(e.label, e.checked) for e in subs.children] == [
-        ("All", False), ("None", True), ("ITA", False), ("ENG", False), ("DEU", False)]
+        ("All", False), ("None", True), ("ITA", False), ("ENG", False), (f"{DISC} DEU", False)]
+    # the entry's key does not carry the mark
+    assert [e.key for e in audio.children][2] == "opt:audio_lang:eng"
     assert entries["options"].label == "Advanced options..."
 
 
 def test_options_menu_in_italian() -> None:
-    menu = options_menu(Options(), tray_model.texts("it"), system="ita",
+    menu = options_menu(Options(), tray_model.texts("it"), system="ita", seen=Seen(),
                         disc_audio=(), disc_subs=())
     assert menu.label == "Opzioni"
     assert "Lingue per file" in [e.label for e in menu.children]
@@ -165,3 +184,38 @@ def test_pending_only_when_an_option_changed() -> None:
     assert not pending("--lookup\n", "# a new comment\n--lookup   # mine\n\n")
     assert pending("--lookup\n", "--lookup\n--heavy\n")
     assert pending("--lookup\n", "")
+
+
+# --- the languages seen on discs ----------------------------------------------
+
+def test_the_languages_of_earlier_discs_stay_in_the_menu() -> None:
+    """The user's "drawer" of languages: a disc taken out leaves its languages
+    in the menu, without the disc mark (#285)."""
+    seen = merge_seen(Seen(), ("eng", "hun"), ("eng",))
+    seen = merge_seen(seen, ("eng", "tlh"), ())              # another disc
+    assert seen == Seen(("eng", "hun", "tlh"), ("eng",))
+    menu = options_menu(Options(), EN, system="ita", seen=seen, disc_audio=("eng", "tlh"),
+                        disc_subs=())
+    audio = next(e for e in menu.children if e.label == "Audio languages")
+    assert [e.label for e in audio.children] == [
+        "All", "ITA", f"{DISC} ENG", "HUN", f"{DISC} TLH"]
+
+
+def test_merge_seen_returns_the_same_when_nothing_is_new() -> None:
+    seen = Seen(("eng",), ("ita",))
+    assert merge_seen(seen, ("eng",), ("ita",)) is seen
+
+
+def test_seen_languages_file(tmp_path: Path) -> None:
+    path = tmp_path / "state" / "seen-languages.json"
+    assert load_seen(path) == Seen()                         # no file yet
+    save_seen(path, Seen(("eng", "hun"), ("ita",)))
+    assert load_seen(path) == Seen(("eng", "hun"), ("ita",))
+
+
+@pytest.mark.parametrize("content", ["", "{not json", "[]", '{"audio": 3, "subs": [1, "ita"]}'])
+def test_seen_languages_file_unreadable_is_empty(tmp_path: Path, content: str) -> None:
+    path = tmp_path / "seen-languages.json"
+    path.write_text(content, encoding="utf-8")
+    assert load_seen(path).audio == ()
+    assert load_seen(path).subs in ((), ("ita",))

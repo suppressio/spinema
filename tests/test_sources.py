@@ -353,6 +353,15 @@ def test_bluray_region_variants_requested_audio(
     assert (s.playlist, s.audio_langs) == (playlist, chosen)
 
 
+def test_bluray_region_variants_every_language_listed(monkeypatch: pytest.MonkeyPatch,
+                                                      tmp_path: Path) -> None:
+    """#285: the languages the tray's Options menu can offer are those of every
+    variant of the movie, not only of the playlist chosen (here, jpn is in 00092)."""
+    s = bluray(monkeypatch, tmp_path, RegionVariantsBluray(), ["ita"])
+    assert s.playlist == "00091"
+    assert s.all_audio_langs == ["eng", "ita", "fra", "jpn"]
+
+
 def test_bluray_variant_with_other_content_is_not_taken(monkeypatch: pytest.MonkeyPatch,
                                                          tmp_path: Path) -> None:
     """#280: only a playlist with the same play items is the same movie: an equally
