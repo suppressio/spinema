@@ -632,4 +632,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    osplatform.relaunch_with_library_path()    # macOS: dyld reads its library path at launch
     main()
