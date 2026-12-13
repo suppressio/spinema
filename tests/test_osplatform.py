@@ -969,7 +969,8 @@ def test_force_unmount_on_macos_does_not_wait_for_a_hung_umount(
 @pytest.mark.usefixtures("macos")
 def test_fuse_install_hint_on_macos_names_macfuse_and_the_approval() -> None:
     hint = osplatform.fuse_install_hint("samba")
-    assert hint.startswith("install macFUSE (https://macfuse.github.io), allow its system extension")
+    assert hint.startswith(
+        "install macFUSE (https://macfuse.github.io), allow its system extension")
     assert "Privacy & Security" in hint            # the kernel extension must be allowed
     assert hint.endswith("or use --share dlna")
     assert "fuse3" not in hint and "WinFsp" not in hint
