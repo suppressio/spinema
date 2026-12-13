@@ -67,6 +67,7 @@ def mac(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(osplatform, "WINDOWS", False)
     monkeypatch.setattr(osplatform, "LINUX", False)
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))          # Path.home() on a Windows host
     return tmp_path
 
 

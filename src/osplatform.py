@@ -875,7 +875,7 @@ def mac_fallback_library_path(environ: Mapping[str, str], home: Path,
     current = environ.get(_FALLBACK)
     if not isdir(homebrew) or homebrew in (current or "").split(":"):
         return None
-    return f"{homebrew}:{current or f'{home}/lib:/usr/local/lib:/usr/lib'}"
+    return f"{homebrew}:{current or f'{home.as_posix()}/lib:/usr/local/lib:/usr/lib'}"
 
 
 def relaunch_with_library_path() -> None:
@@ -929,7 +929,7 @@ def ensure_readable(node: str) -> None:
         which: str = Path(node).group()  # type: ignore[attr-defined,unused-ignore]
         owner = f"{who}:{which}"
         mode = f"{stat.S_IMODE(os.stat(node).st_mode):04o}"
-    except (OSError, KeyError):
+    except (OSError, KeyError, NotImplementedError):
         owner, mode = "unknown", "unknown"
     # the status file and the tray show the exception: short; the way out goes in the log
     log.warning(
