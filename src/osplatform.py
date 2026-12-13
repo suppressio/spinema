@@ -933,10 +933,10 @@ def ensure_readable(node: str) -> None:
         owner, mode = "unknown", "unknown"
     # the status file and the tray show the exception: short; the way out goes in the log
     log.warning(
-        "%s: let the desktop mount the disc (it hands the node to the logged-in user), or add "
-        "this user to the group operator (sudo dseditgroup -o edit -a $USER -t user operator, "
-        "then log in again; the group reads every raw disk, the system disk included), or "
-        "run as root", node)
+        "%s: try letting the desktop mount the disc (macOS gives a disk the user mounted to "
+        "that user; not seen for a disc), or add this user to the group operator (sudo "
+        "dseditgroup -o edit -a $USER -t user operator, then log in again; the group reads "
+        "every raw disk, the system disk included), or run as root", node)
     raise PermissionError(
         f"{node}: this user cannot read the disc (owner {owner}, mode {mode}), see the log")
 

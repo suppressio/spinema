@@ -432,6 +432,7 @@ def test_a_node_nobody_hands_over_says_what_to_do(
     # the way out, and the cost of the group, are in the log
     assert "operator" in caplog.text and "dseditgroup" in caplog.text
     assert "mount the disc" in caplog.text and "system disk" in caplog.text
+    assert "not seen for a disc" in caplog.text          # what is known, and what is not
 
 
 def test_the_readable_check_is_for_macos_only(monkeypatch: pytest.MonkeyPatch) -> None:
