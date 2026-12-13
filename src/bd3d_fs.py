@@ -52,6 +52,7 @@ from osplatform import (
     disc_path,
     drive_events,
     drive_status,
+    is_disc_device,
     list_drives,
     media_generation,
 )
@@ -483,7 +484,8 @@ def split_sources(sources_args: list[str]) -> tuple[list[str], list[str]]:
     list_drives() finds, watched as if each had been named explicitly."""
     if not sources_args:
         return list_drives(), []
-    drives = [a for a in sources_args if Path(a).exists() and stat.S_ISBLK(Path(a).stat().st_mode)]
+    drives = [a for a in sources_args
+              if Path(a).exists() and is_disc_device(Path(a).stat().st_mode)]
     others = [a for a in sources_args if a not in drives]
     return drives, others
 

@@ -27,7 +27,6 @@ import os
 import re
 import shutil
 import socket
-import stat
 import subprocess
 import sys
 import tempfile
@@ -45,7 +44,7 @@ import lookup
 from bdmv import Clip, PlayItem, m2ts_seek, parse_clpi, parse_mpls, ssif_seek
 from langs import lang as to_lang
 from lookup import Outcome
-from osplatform import has_library, load_makemkv
+from osplatform import has_library, is_disc_device, load_makemkv
 
 log = logging.getLogger("bd3d_fs")
 
@@ -1063,8 +1062,8 @@ class BlurayDiscSource(DiscSource):
         self.duration = sum(it.duration for it in items)
         self.starts = list(itertools.accumulate([0.0] + [it.duration for it in items[:-1]]))
         st = Path(path).stat()
-        self.mtime_ns = time.time_ns() if stat.S_ISBLK(st.st_mode) else st.st_mtime_ns
-        self.sidecars = [] if stat.S_ISBLK(st.st_mode) else find_sidecars(path)
+        self.mtime_ns = time.time_ns() if is_disc_device(st.st_mode) else st.st_mtime_ns
+        self.sidecars = [] if is_disc_device(st.st_mode) else find_sidecars(path)
 
         self.subs = list(_first_per_lang(items[0].subs))
         chosen_audio = _pick_audio(items[0].audio, audio_langs, log_as=self.name)
@@ -1235,8 +1234,8 @@ class DvdSource(DiscSource):
         # one normal track per language (commentary and other kinds left out)
         self.subs = list(_first_per_lang(s for s in self.title.subs if s.kind == "normal"))
         st = Path(path).stat()
-        self.mtime_ns = time.time_ns() if stat.S_ISBLK(st.st_mode) else st.st_mtime_ns
-        self.sidecars = [] if stat.S_ISBLK(st.st_mode) else find_sidecars(path)
+        self.mtime_ns = time.time_ns() if is_disc_device(st.st_mode) else st.st_mtime_ns
+        self.sidecars = [] if is_disc_device(st.st_mode) else find_sidecars(path)
         # commentaries only if a language has nothing else
         main = [a for a in self.title.audio if not a.commentary]
         self.sub_desc = ", ".join(s.lang for s in self.subs) or "none"
@@ -1452,7 +1451,7 @@ def is_bluray(path: Path) -> bool:
         mode = path.stat().st_mode
     except OSError:
         return False
-    return (stat.S_ISBLK(mode) or path.suffix.lower() == ".iso"
+    return (is_disc_device(mode) or path.suffix.lower() == ".iso"
             or (path.is_dir() and (path / "BDMV" / "index.bdmv").exists()))
 
 

@@ -18,6 +18,7 @@ import glob
 import logging
 import os
 import re
+import stat
 import string
 import struct
 import subprocess
@@ -414,11 +415,14 @@ class _OpticalDisks:
             drive = self._drive_of(key)
             return self._disc.get(drive) if drive else None
 
-    def kind(self, key: str) -> str | None:
-        """What the disc in a drive is: IOCDMedia, IODVDMedia or IOBDMedia."""
+    def disc_and_kind(self, key: str) -> tuple[str, str] | None:
+        """(BSD name, media class) of the disc in a drive: the class is IOCDMedia,
+        IODVDMedia or IOBDMedia. One lock, so a swap cannot pair a name with the
+        other disc's class."""
         with self._lock:
             drive = self._drive_of(key)
-            return self._kind.get(drive) if drive else None
+            name, kind = self._disc.get(drive or ""), self._kind.get(drive or "")
+            return (name, kind) if name and kind else None
 
     def generation(self, key: str) -> int | None:
         with self._lock:
@@ -614,9 +618,12 @@ def _drive_status_macos(device: str) -> DriveStatus:
 
 def _eject_macos(device: str) -> bool:
     name = _optical_disks().disc(device)
-    if name is None:
+    if name is not None:
+        node = f"/dev/{name}"           # the block device, not the raw one
+    elif device.startswith("/dev/"):
+        node = device                   # a disk the tracker does not know (a mounted image)
+    else:
         return False                    # no disc in the drive: nothing to eject
-    node = f"/dev/{name}"               # the block device, not the raw one
     try:
         done = subprocess.run(["diskutil", "eject", node], capture_output=True, text=True,
                               check=False, timeout=60)
@@ -666,14 +673,14 @@ def disc_path(device: str) -> str:
     """Where to open the disc that is in a drive: the device itself, but on
     macOS, where a drive is named by its IOKit path, the /dev/diskN of the disc."""
     if MACOS and not device.startswith("/dev/"):
-        tracker = _optical_disks()
-        node = tracker.disc(device)
-        if node is None:
+        found = _optical_disks().disc_and_kind(device)
+        if found is None:
             return device
-        # a DVD through the raw device, faster (libdvdread, libdvdcss); a Blu-ray
-        # through libbluray, which reads the block device
-        raw = "r" if tracker.kind(device) == "IODVDMedia" else ""
-        return f"/dev/{raw}{node}"
+        node, kind = found
+        # a DVD through the raw device: 600 MB read in 0.3 s against 48 s through the
+        # block device (docs/RESEARCH.md); the raw one only takes reads in whole
+        # sectors, which libdvdread and libdvdcss make. A Blu-ray stays on the block device.
+        return f"/dev/{'r' if kind == 'IODVDMedia' else ''}{node}"
     return device
 
 
@@ -875,13 +882,29 @@ def relaunch_with_library_path() -> None:
     starts: set from Python later it does nothing (seen on macOS 14), and a
     library with an absolute install name, as Homebrew's, is not found by its
     short name even when loaded (same check). The pipeline processes inherit it."""
-    if not MACOS or os.environ.get(_RELAUNCHED):
+    if not MACOS:
+        return
+    if os.environ.get(_RELAUNCHED):
+        if _FALLBACK not in os.environ:
+            # dyld drops DYLD_* for a protected or hardened interpreter: no loop (the
+            # marker stays), only the Homebrew libraries libbluray loads by itself are missed
+            log.warning("%s was dropped at launch: libaacs and libdvdcss from Homebrew "
+                        "may not be found", _FALLBACK)
         return
     value = mac_fallback_library_path(os.environ, Path.home(), os.path.isdir)
     if value is None:
         return
-    os.execve(sys.executable, [sys.executable, *sys.argv],  # noqa: S606 (our own interpreter and arguments)
-              {**os.environ, _FALLBACK: value, _RELAUNCHED: "1"})
+    try:
+        # sys.orig_argv keeps the interpreter's own flags (-X utf8, -u, -W)
+        os.execve(sys.executable, sys.orig_argv, {**os.environ, _FALLBACK: value, _RELAUNCHED: "1"})  # noqa: S606
+    except OSError as e:
+        log.warning("cannot start again with %s: %s", _FALLBACK, e)
+
+
+def is_disc_device(mode: int) -> bool:
+    """A drive's device node: a block device, and on macOS also the raw character
+    device a DVD is read through (disc_path)."""
+    return stat.S_ISBLK(mode) or (MACOS and stat.S_ISCHR(mode))
 
 
 def has_library(name: str) -> bool:
