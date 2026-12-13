@@ -756,7 +756,7 @@ Done on 2026-12-13 for [#290](https://github.com/suppressio/spinema/issues/290):
 | `direct_io`, locally: one descriptor, before and after the switch | new bytes and new `fstat` size | verified |
 | `direct_io` over SMB: a new open after the switch | new size and bytes | verified |
 | `direct_io` over SMB: the handle opened before the switch, 34 s later | a range it had read (offset 0): the **old** bytes; a range it had not read (500 000): new bytes; beyond the old size (1 000 000): empty | verified; that `smbd` keeps data per handle is inferred |
-| `readdir` returning names only, with `use_ino=True` | an **empty** directory; fine with an `st_ino` per entry, or without `use_ino` | verified with the test file system; `Bd3dFS.readdir` does the same (inferred) |
+| `readdir` returning names only, with `use_ino=True` | an **empty** directory; fine with an `st_ino` per entry, or without `use_ino` | verified with the test file system; `Bd3dFS.readdir` did the same, fixed in [#296](https://github.com/suppressio/spinema/issues/296) (below) |
 | Guest access | failed (`NT_STATUS_ACCOUNT_RESTRICTION`), also after `sysadminctl -smbGuestAccess on` and `-guestAccount on`; a user account worked | verified; cause not investigated |
 
 What it took, for the port and its guide: allow the kext in *System Settings → Privacy & Security* (password) and reboot (Intel; Apple Silicon not tried); File Sharing's `smbd` was off until `launchctl load -w /System/Library/LaunchDaemons/com.apple.smbd.plist`; the SMB user needed an NT hash (`pwpolicy -u USER -sethashtypes SMB-NT on`, then a password reset). The File Sharing switches in System Settings do the last two; they were not used. macFUSE 5.5.0 also installs `libfuse3.dylib`; mfusepy used libfuse 2.
@@ -848,6 +848,7 @@ What the code does with it:
 | Listing, sizes, a 19-byte file, 26 seeks of 64 KiB (every byte checked, first and last block included) and a read past the end, through File Sharing (SMB), from another machine; 256 MiB sequential at 142 MB/s | verified |
 | `fuse_exit` plus a lookup of a missing name (what Linux and Windows need to end the loop): the lookup returned after **120 s**, and `os.path.ismount()` on the mount point blocked meanwhile | verified |
 | `umount` of the volume, with the loop still running: the loop ends in 0.0 s, with or without `-f`; after `fuse_exit`, `umount -f` **hung** (over 60 s) | verified (three runs; the cause, that the daemon no longer answers with the exit flag set, is inferred) |
+| `fuse_fs.unmount()` itself (the macOS branch, with its thread join) on the VM: volume gone in 0.0 s; mounted again and `force_unmount()` (`umount -f`): gone, loop thread ended | verified |
 | macFUSE prints `fuse: forking a threaded process is unsafe` and Objective-C duplicate-class warnings on stderr when it mounts | verified, harmless |
 
 What the code does: `readdir` returns `(name, attributes, 0)` for every entry, `.` and `..` included, on every platform. The default mount point on macOS is `~/Spinema/Disks` (`/srv` cannot exist on the read-only system volume and a mount point must be a folder the user owns). `fuse_library()` is `None` on macOS, as on Windows. `unmount()` unmounts the volume with `umount -f` on macOS and sends no wake-up request. `fuse_install_hint()` names macFUSE and the approval of its system extension.
@@ -856,4 +857,6 @@ What the code does: `readdir` returns `(name, attributes, 0)` for every entry, `
 
 - `direct_io` through Spinema's `open()` on a growing file over SMB was not run again here; it was verified at the macFUSE level in the check above (#290).
 - Apple Silicon, the FSKit backend and macOS 15 and later: not tried.
+- **WinFsp:** the listing now carries a real mode and inode per entry (mfusepy passes only `st_mode` and `st_ino` to the filler; before, both were 0). That is expected to be harmless or better there, and it was not run on Windows.
+- `umount -f` is given 30 s; a longer hang is cut, and the loop thread may then outlive it.
 - Starting the whole program (`bd3d_fs.py` with a disc) on macOS, and its shutdown with Ctrl+C: only the file system and its unmount were run. The libraries and drive events are in other sub-issues of #97.

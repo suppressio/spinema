@@ -1037,7 +1037,9 @@ def force_unmount(mount_point: str) -> None:
     hold files open). `umount -f` on macOS. Nothing on Windows: WinFsp has no
     such command, and its volume goes with the process."""
     if MACOS:
-        subprocess.run(["umount", "-f", mount_point], check=False)
+        # a bound: with the daemon not answering `umount -f` can hang (seen on macOS 14)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            subprocess.run(["umount", "-f", mount_point], check=False, timeout=30)
     elif not WINDOWS:
         subprocess.run(["fusermount3", "-u", "-z", mount_point], check=False)
 

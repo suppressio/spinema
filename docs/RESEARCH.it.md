@@ -756,7 +756,7 @@ Fatta il 2026-12-13 per la [#290](https://github.com/suppressio/spinema/issues/2
 | `direct_io` in locale: un descrittore, prima e dopo il passaggio | byte nuovi e nuova dimensione in `fstat` | verificato |
 | `direct_io` via SMB: una nuova apertura dopo il passaggio | dimensione e byte nuovi | verificato |
 | `direct_io` via SMB: l'handle aperto prima del passaggio, 34 s dopo | un intervallo già letto (offset 0): i byte **vecchi**; uno non letto (500 000): byte nuovi; oltre la vecchia dimensione (1 000 000): vuoto | verificato; che `smbd` tenga dati per handle è dedotto |
-| `readdir` che restituisce solo nomi, con `use_ino=True` | una directory **vuota**; corretto con un `st_ino` per voce, o senza `use_ino` | verificato con il file system di prova; `Bd3dFS.readdir` fa lo stesso (dedotto) |
+| `readdir` che restituisce solo nomi, con `use_ino=True` | una directory **vuota**; corretto con un `st_ino` per voce, o senza `use_ino` | verificato con il file system di prova; `Bd3dFS.readdir` faceva lo stesso, corretto in [#296](https://github.com/suppressio/spinema/issues/296) (sotto) |
 | Accesso ospite | fallito (`NT_STATUS_ACCOUNT_RESTRICTION`), anche dopo `sysadminctl -smbGuestAccess on` e `-guestAccount on`; un account utente ha funzionato | verificato; causa non indagata |
 
 Cosa è servito, per il port e la sua guida: consentire la kext in *Impostazioni di Sistema → Privacy e sicurezza* (password) e riavviare (Intel; Apple Silicon non provato); l'`smbd` della Condivisione file era spento finché non è stato dato `launchctl load -w /System/Library/LaunchDaemons/com.apple.smbd.plist`; l'utente SMB ha avuto bisogno di un hash NT (`pwpolicy -u UTENTE -sethashtypes SMB-NT on`, poi un reset della password). Gli interruttori della Condivisione file in Impostazioni di Sistema fanno gli ultimi due; non sono stati usati. macFUSE 5.5.0 installa anche `libfuse3.dylib`; mfusepy ha usato libfuse 2.
@@ -848,6 +848,7 @@ Cosa fa il codice:
 | Elenco, dimensioni, un file da 19 byte, 26 salti da 64 KiB (ogni byte controllato, primo e ultimo blocco compresi) e una lettura oltre la fine, tramite Condivisione File (SMB), da un altro computer; 256 MiB in sequenza a 142 MB/s | verificato |
 | `fuse_exit` più la ricerca di un nome inesistente (ciò che serve a Linux e Windows per far finire il ciclo): la ricerca è tornata dopo **120 s** e `os.path.ismount()` sul punto di montaggio si è bloccata nel frattempo | verificato |
 | `umount` del volume, con il ciclo ancora in esecuzione: il ciclo finisce in 0,0 s, con o senza `-f`; dopo `fuse_exit`, `umount -f` si è **bloccato** (oltre 60 s) | verificato (tre prove; la causa, cioè che con il flag di uscita impostato il demone non risponde più, è dedotta) |
+| `fuse_fs.unmount()` stesso (il ramo macOS, con l'attesa del thread) sulla VM: volume sparito in 0,0 s; rimontato e `force_unmount()` (`umount -f`): sparito, thread del ciclo terminato | verificato |
 | macFUSE stampa su stderr `fuse: forking a threaded process is unsafe` e avvisi di classi Objective-C duplicate quando monta | verificato, innocuo |
 
 Cosa fa il codice: `readdir` restituisce `(nome, attributi, 0)` per ogni voce, `.` e `..` compresi, su ogni piattaforma. Il punto di montaggio predefinito su macOS è `~/Spinema/Disks` (`/srv` non può esistere sul volume di sistema in sola lettura e un punto di montaggio deve essere una cartella dell'utente). `fuse_library()` è `None` su macOS, come su Windows. `unmount()` smonta il volume con `umount -f` su macOS e non invia nessuna richiesta di risveglio. `fuse_install_hint()` nomina macFUSE e l'approvazione della sua estensione di sistema.
@@ -856,4 +857,6 @@ Cosa fa il codice: `readdir` restituisce `(nome, attributi, 0)` per ogni voce, `
 
 - `direct_io` tramite `open()` di Spinema su un file che cresce, via SMB, non è stato rieseguito qui; era stato verificato a livello di macFUSE nella prova sopra (#290).
 - Apple Silicon, il backend FSKit e macOS 15 e successivi: non provati.
+- **WinFsp:** l'elenco ora porta modo e inode veri per ogni voce (mfusepy passa al filler solo `st_mode` e `st_ino`; prima erano entrambi 0). Su Windows è atteso innocuo o migliore, e non è stato eseguito.
+- A `umount -f` sono dati 30 s; un blocco più lungo viene tagliato e il thread del ciclo può sopravvivergli.
 - L'avvio del programma intero (`bd3d_fs.py` con un disco) su macOS e il suo arresto con Ctrl+C: sono stati eseguiti solo il file system e il suo smontaggio. Le librerie e gli eventi del lettore sono in altre sotto-issue della #97.
