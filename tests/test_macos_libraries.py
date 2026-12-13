@@ -6,14 +6,16 @@ DYLD_FALLBACK_LIBRARY_PATH only at launch, that a library with an absolute
 install name is not found by its short name) is in docs/RESEARCH.md,
 "macOS libraries"."""
 
-import ctypes
 import os
+import stat
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 import osplatform
+import sources
 
 BUNDLE = "/Applications/MakeMKV.app/Contents/lib"
 
@@ -210,12 +212,14 @@ def test_relaunch_with_the_library_path_once(mac: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(osplatform.os.path, "isdir", isdir)
     monkeypatch.delenv("DYLD_FALLBACK_LIBRARY_PATH", raising=False)
     monkeypatch.delenv("SPINEMA_RELAUNCHED", raising=False)
-    monkeypatch.setattr(osplatform.sys, "argv", ["bd3d_fs.py", "--share", "dlna"])
+    started = ["python3", "-u", "bd3d_fs.py", "--share", "dlna"]
+    monkeypatch.setattr(osplatform.sys, "orig_argv", started)
     osplatform.relaunch_with_library_path()
     assert len(calls) == 1
     path, args, env = calls[0]
     assert path == osplatform.sys.executable
-    assert args == [osplatform.sys.executable, "bd3d_fs.py", "--share", "dlna"]
+    assert args == started                       # the interpreter's own flags kept
+    assert env["HOME"] == os.environ["HOME"]     # and the rest of the environment
     assert env["DYLD_FALLBACK_LIBRARY_PATH"].startswith("/opt/homebrew/lib:")
     assert env["SPINEMA_RELAUNCHED"] == "1"
     # the second start (the variable is there) does nothing
@@ -273,7 +277,104 @@ def test_a_raw_node_still_names_its_drive(mac: Path, monkeypatch: pytest.MonkeyP
     assert osplatform.disc_path("/dev/rdisk3") == "/dev/rdisk3"
 
 
-def test_the_environment_is_not_touched_by_the_helpers(mac: Path) -> None:
-    before = dict(os.environ)
-    osplatform.mac_fallback_library_path({}, mac, yes)
-    assert dict(os.environ) == before and ctypes is not None
+def test_disc_path_pairs_a_name_with_its_own_class(mac: Path,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    """A disc swapped for a Blu-ray: the new class replaces the old one, and the
+    name and class come from one lock."""
+    tracker = osplatform._OpticalDisks()
+    monkeypatch.setattr(osplatform, "_optical_disks", tracker_of(tracker))
+    tracker.appeared(disc("IODVDMedia", "disk3"))
+    assert tracker.disc_and_kind(DRIVE) == ("disk3", "IODVDMedia")
+    tracker.appeared(disc("IOBDMedia", "disk4"))
+    assert osplatform.disc_path(DRIVE) == "/dev/disk4"
+    tracker.disappeared(disc("IOBDMedia", "disk4"))
+    assert tracker.disc_and_kind(DRIVE) is None
+    assert osplatform.disc_path(DRIVE) == DRIVE
+
+
+# ---- eject ------------------------------------------------------------------------
+
+
+def run_recorder(into: list[list[str]]) -> Callable[..., subprocess.CompletedProcess[str]]:
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        into.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
+    return run
+
+
+def test_eject_a_dvd_uses_the_block_device(mac: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tracker = osplatform._OpticalDisks()
+    monkeypatch.setattr(osplatform, "_optical_disks", tracker_of(tracker))
+    tracker.appeared(disc("IODVDMedia"))
+    commands: list[list[str]] = []
+    monkeypatch.setattr(osplatform.subprocess, "run", run_recorder(commands))
+    assert osplatform.eject(DRIVE) is True
+    assert osplatform.eject("/dev/rdisk3") is True
+    assert commands == [["diskutil", "eject", "/dev/disk3"]] * 2
+
+
+def test_eject_a_disk_the_tracker_does_not_know(mac: Path,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    """A mounted disk image given as /dev/diskN still goes to diskutil; a drive
+    with no disc has nothing to eject."""
+    monkeypatch.setattr(osplatform, "_optical_disks", tracker_of(osplatform._OpticalDisks()))
+    commands: list[list[str]] = []
+    monkeypatch.setattr(osplatform.subprocess, "run", run_recorder(commands))
+    assert osplatform.eject("/dev/disk9") is True
+    assert osplatform.eject(DRIVE) is False
+    assert commands == [["diskutil", "eject", "/dev/disk9"]]
+
+
+# ---- the relaunch can fail or be undone ---------------------------------------------
+
+
+def test_relaunch_that_fails_goes_on(mac: Path, monkeypatch: pytest.MonkeyPatch,
+                                     caplog: pytest.LogCaptureFixture) -> None:
+    def execve(*args: object) -> None:
+        raise OSError("no such interpreter")
+
+    monkeypatch.setattr(osplatform.os, "execve", execve)
+    monkeypatch.setattr(osplatform.os.path, "isdir", yes)
+    monkeypatch.delenv("DYLD_FALLBACK_LIBRARY_PATH", raising=False)
+    monkeypatch.delenv("SPINEMA_RELAUNCHED", raising=False)
+    osplatform.relaunch_with_library_path()          # no exception
+    assert "cannot start again" in caplog.text
+
+
+def test_relaunch_says_when_dyld_dropped_the_variable(
+        mac: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """A protected or hardened interpreter loses DYLD_* at launch: the marker stops
+    a loop and the log says why Homebrew's libraries may be missing."""
+    monkeypatch.setenv("SPINEMA_RELAUNCHED", "1")
+    monkeypatch.delenv("DYLD_FALLBACK_LIBRARY_PATH", raising=False)
+    monkeypatch.setattr(osplatform.os, "execve", pytest.fail)
+    osplatform.relaunch_with_library_path()
+    assert "dropped at launch" in caplog.text
+
+
+# ---- the raw device is a drive too ------------------------------------------------------
+
+
+def test_the_raw_device_counts_as_a_drive_on_macos_only(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """/dev/rdiskN is a character device: sources.py and bd3d_fs.py take a drive by
+    its mode, and a DVD read through it must not be taken for a plain file."""
+    monkeypatch.setattr(osplatform, "MACOS", True)
+    assert osplatform.is_disc_device(stat.S_IFCHR | 0o640) is True
+    assert osplatform.is_disc_device(stat.S_IFBLK | 0o640) is True
+    assert osplatform.is_disc_device(stat.S_IFREG | 0o644) is False
+    monkeypatch.setattr(osplatform, "MACOS", False)
+    assert osplatform.is_disc_device(stat.S_IFCHR | 0o640) is False    # /dev/null is no drive
+    assert osplatform.is_disc_device(stat.S_IFBLK | 0o640) is True
+
+
+class RawNode(type(Path())):
+    """A path whose stat() says "character device", as /dev/rdisk3 does."""
+
+    def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+        return os.stat_result((stat.S_IFCHR | 0o640, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+
+
+def test_a_dvd_on_the_raw_device_is_taken_for_a_drive(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", True)
+    assert sources.is_bluray(RawNode("/dev/rdisk3")) is True

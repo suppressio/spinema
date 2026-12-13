@@ -814,16 +814,21 @@ The watcher wakes on these events and then asks `drive_status()` once, which rea
 | `DYLD_FALLBACK_LIBRARY_PATH` set from Python with `os.environ` after the process started does **not** change what `dlopen` finds; set before the process starts (`VAR=… python3 …`) it does | verified |
 | A library loaded by its absolute path is not found afterwards by a different short name; only a file whose install name is that short name resolves, so Homebrew's `libaacs.0.dylib` cannot be preloaded under another name | verified |
 | `/opt/homebrew/lib` (Apple Silicon Homebrew) is not on dyld's default fallback list (`$HOME/lib:/usr/local/lib:/usr/lib`), and `ctypes.util.find_library` does not search it | dyld's default list: Apple `dyld(1)`, not run here; `/opt/homebrew/lib` absent from `find_library`: inferred from its search list; the VM is Intel, so no Apple Silicon Homebrew was seen |
-| A DVD in the virtual drive is `DAMediaKind = IODVDMedia` with BSD name `disk3`; its raw device is `/dev/rdisk3` | verified (the kind and the name); that `/dev/rdisk3` reads faster with libdvdread is the usual advice, not measured here |
+| A DVD in the virtual drive is `DAMediaKind = IODVDMedia` with BSD name `disk3`; `/dev/disk3` is a block device and `/dev/rdisk3` a character device. Reading 600 MB with `dd bs=1m` (as root): **48 s (13 MB/s) from `/dev/disk3`, 0.3 s (1.9 GB/s) from `/dev/rdisk3`**; a 1000-byte read from the raw device returns 0 bytes (it takes whole sectors only), the block device accepts it | verified (two runs each; the virtual drive is emulated, so the ratio is large and the absolute numbers mean little) |
+| Both `/dev/disk3` and `/dev/rdisk3` are `root:operator`, mode `0640`; the test user (an administrator, not in `operator`) gets `Permission denied` | verified |
 
 What the code does with it:
 
 - **MakeMKV**: `_makemkv_library()` looks in `/Applications/MakeMKV.app/Contents/lib` and `~/Applications/MakeMKV.app/Contents/lib` for `libmmbd_new.dylib`, then `libmmbd_old.dylib`. `has_library("mmbd")` is that lookup, and `load_makemkv()` loads the file before libbluray's MakeMKV attempt, so a disc libaacs opens never touches MakeMKV.
 - **Homebrew**: `load_library` also tries `/opt/homebrew/lib/` and `/usr/local/lib/` by full path. Libraries that libbluray and libdvdread load by themselves (libaacs, libbdplus, libdvdcss) need dyld to search that folder, and dyld reads its variable only at start: `relaunch_with_library_path()` starts the program again once with `DYLD_FALLBACK_LIBRARY_PATH` = `/opt/homebrew/lib` + dyld's own defaults + what the user had set (the variable *replaces* the defaults, so they are written out). The pipeline processes inherit it. A marker variable, `SPINEMA_RELAUNCHED`, stops a second restart.
-- **DVD**: `disc_path()` gives `/dev/rdiskN` for a DVD and `/dev/diskN` for a Blu-ray. `eject()` keeps the block device (`diskutil eject`).
+- **DVD**: `disc_path()` gives `/dev/rdiskN` for a DVD (class `IODVDMedia`) and `/dev/diskN` otherwise. libdvdread and libdvdcss read in whole sectors, which the raw device needs. A raw node is a character device, so `is_disc_device()` accepts it where the code took only block devices (`sources.py`, `bd3d_fs.py`). `eject()` keeps the block device (`diskutil eject`), also for a `/dev/diskN` the tracker does not know.
+- **After the restart**: if the marker is set and `DYLD_FALLBACK_LIBRARY_PATH` is gone, dyld dropped it (a protected or hardened interpreter) and the log says so; there is no loop. A failed `execve` is logged and the program goes on without it.
 
 ### Gaps
 
 - libaacs and libdvdcss from Homebrew, and the decryption of a real disc, were not run: the VM has no Homebrew and no real disc. Left to [#297](https://github.com/suppressio/spinema/issues/297).
-- libmmbd on Apple Silicon: only the file's architectures were read.
+- libmmbd on Apple Silicon: only the file's architectures were read. `libmmbd_old` is not a retry: the first file found is the one loaded.
+- The restart was tried only with the Command Line Tools Python 3.9; Spinema needs 3.12 (Homebrew or python.org), whose hardened-runtime handling of `DYLD_*` was not tried. [#297](https://github.com/suppressio/spinema/issues/297).
+- **The device nodes are not readable by the user** (`root:operator`, `0640`, above). Whether a real drive's disc is the same, and what Spinema must do (run as root, join `operator`, a helper), is not solved here: [#297](https://github.com/suppressio/spinema/issues/297).
+- A BDMV or AVCHD structure burned on a DVD is `IODVDMedia` too, so libbluray would be handed the raw device: not tried.
 - Whether MakeMKV's Mac library needs the MakeMKV app to be registered (a beta key) to decrypt: the Linux and Windows libraries do, and the same is expected here (unverified; the key is the user's).
