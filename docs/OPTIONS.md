@@ -181,6 +181,12 @@ video encoder: vaapi (/dev/dri/renderD128)
 
 `--encoder nvenc|vaapi|x264` forces one instead of choosing automatically. Its test encode still runs: if it fails, the program **stops at startup** with a clear message rather than silently falling back to a slower encoder.
 
+The test encode is a tiny one, 256×256: an encoder that passes it can still fail to open in the real 1080p pipeline, for instance NVENC when another program (a local LLM) holds most of the video memory. That failure is handled while playing, not at startup: the first pipeline whose FFmpeg says it cannot open the encoder is started again with x264, and from then on that run encodes everything with x264, whatever `--encoder` said, so that no seek pays the failed GPU attempt first. The log says so:
+```
+Blu-ray/ITA - Movie.ts: ffmpeg could not open the encoder h264_nvenc: restarting the pipeline with x264, which this run keeps using (no GPU attempt at every seek): [h264_nvenc @ 0x55e8] No capable devices found
+```
+Restart spinema to try the GPU again.
+
 Docker: `ENCODER` in `.env`, plus the matching compose override to reach the GPU — `docker-compose.nvidia.yml` for NVENC, `docker-compose.vaapi.yml` for VAAPI (see [INSTALLATION.md](INSTALLATION.md#docker)).
 
 ## Logs
