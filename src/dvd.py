@@ -29,6 +29,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import BinaryIO, Protocol, Self
 
+import title_choice
 from langs import lang as to_lang
 from osplatform import load_library, volume_label
 
@@ -322,6 +323,13 @@ class DvdTitle:
             return near
         return found[0] if found else -1
 
+    @property
+    def segments(self) -> list[title_choice.Segment]:
+        """The title as title_choice.choose_titles() sees its content: one segment per
+        cell, keyed by (VTS, first sector, last sector)."""
+        return [title_choice.Segment((self.vts, c.first, c.last), c.duration)
+                for c in self.cells]
+
 
 def titles(vmg: bytes) -> list[tuple[int, int, int]]:
     """(title number, VTS, title number inside the VTS) of every title."""
@@ -397,67 +405,10 @@ class IfoReader(Protocol):
     def ifo(self, vts: int) -> bytes: ...
 
 
-EPISODE_MIN = 20 * 60              # seconds: shorter titles are extras
-EPISODE_RATIO = 0.5                # titles at least this share of the longest: episodes
-CONTAINED = 0.8                    # share of a title inside another: it is part of it
-DISJOINT = 0.5                     # sharing less than this of the shorter: different content
-
-
-def _segments(title: DvdTitle) -> dict[tuple[int, int, int], float]:
-    """The content of a title: seconds of each cell, by (VTS, first, last sector)."""
-    return {(title.vts, c.first, c.last): c.duration for c in title.cells}
-
-
-def _shared(a: dict[tuple[int, int, int], float], b: dict[tuple[int, int, int], float]) -> float:
-    return sum(a[k] for k in a.keys() & b.keys())
-
-
 def choose_titles(parsed: list[DvdTitle]) -> list[DvdTitle]:
-    """What to offer from the disc: the movie, or the episodes of a series.
-
-    Judged on the content of the titles (cells and their time), not on their
-    order or on the menus; passes in this order:
-    1. short titles (extras) and titles replaying a cell (fake titles of copy
-       protections: a real title plays each cell once) are left out;
-    2. titles with the same cells are one: the first;
-    3. a title with >= 80% of its time inside each of two or more others that
-       barely overlap each other is a "play all": left out;
-    4. titles sharing half of the shorter one's time are versions (cuts) of one
-       thing: the longest;
-    5. of the rest, those of similar length (>= half the longest) are the episodes
-       in title order, if more than one; else the longest is the movie.
-    A disc where nothing passes gets its longest title."""
-    content = {t.number: _segments(t) for t in parsed
-               if t.duration >= EPISODE_MIN and len(_segments(t)) == len(t.cells)}
-    seen: set[frozenset[tuple[int, int, int]]] = set()
-    for t in parsed:
-        if t.number in content:
-            key = frozenset(content[t.number])
-            if key in seen:
-                del content[t.number]
-            seen.add(key)
-    totals = {n: sum(c.values()) for n, c in content.items()}
-
-    def play_all(n: int) -> bool:
-        inside = [m for m in content
-                  if m != n and _shared(content[m], content[n]) >= CONTAINED * totals[m]]
-        return sum(1 for m in inside if all(
-            _shared(content[m], content[o]) < DISJOINT * min(totals[m], totals[o])
-            for o in inside if o != m)) >= 2
-
-    units = [n for n in content if not play_all(n)]
-    groups: list[int] = []                    # the longest of each group of versions
-    for n in sorted(units, key=lambda n: (-totals[n], n)):
-        if not any(_shared(content[n], content[g]) >= DISJOINT * min(totals[n], totals[g])
-                   for g in groups):
-            groups.append(n)
-    by_number = {t.number: t for t in parsed}
-    kept = [by_number[n] for n in groups]
-    if not kept:
-        return [max(parsed, key=lambda t: t.duration)]
-    longest = max(kept, key=lambda t: t.duration)
-    episodes = [t for t in kept if t.duration >= EPISODE_RATIO * longest.duration]
-    return sorted(episodes, key=lambda t: t.number) if len(episodes) > 1 else [longest]
+    """The titles of the disc worth offering: title_choice.choose_titles() on their cells
+    (DvdTitle.segments)."""
+    return title_choice.choose_titles(parsed)
 
 
 def main_titles(dvd: IfoReader) -> list[DvdTitle]:
