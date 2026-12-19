@@ -264,8 +264,9 @@ class DiscFile:
         byte: a drive that misses one often reads it on the next pass. Still
         nothing after READ_ATTEMPTS: ReadError. Before #273 the -1 was taken for
         the end of the file, and a title ended there in silence.
-        Known limit: a file of a plain folder on Linux (libbluray's file layer)
-        answers 0 for a failed read() as well, and still ends the file here."""
+        Known limit: a file of a plain folder, read through libbluray's POSIX
+        file layer (Linux, macOS), answers 0 for a failed read() as well, and
+        still ends the file here."""
         h = self._handle()
         start = self.pos
         for attempt in range(READ_ATTEMPTS):
