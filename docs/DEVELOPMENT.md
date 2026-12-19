@@ -284,8 +284,15 @@ GitHub runs the build in `debian:trixie` (`.github/workflows/windows-installer.y
 
 ## Releases
 
-1. Everything committed, `scripts/check.sh` clean, GitHub's check green.
-2. An annotated tag and the release: `git tag -a v1.2.0 -m v1.2.0 && git push origin v1.2.0`, then `gh release create v1.2.0` with the notes. GitHub attaches the `.deb` (`.github/workflows/deb.yml`) and `spinema-installer.exe` (`.github/workflows/windows-installer.yml`) by itself, built from the tag.
+A release is made by the maintainer with `gop release`, never by hand and never by an agent: no release pull request `next` → `main`, no tag pushed by hand.
+
+1. GitHub's check green on `next`.
+2. A dry run first, then the release, from a clone whose `origin` is `suppressio/spinema` over SSH:
+   ```console
+   gop release --dry-run <config> suppressio/spinema v1.2.0
+   gop release <config> suppressio/spinema v1.2.0
+   ```
+   It shows the commits and the issues *In test* and *Ready for deploy* that go out and asks to confirm; then it moves `main` to the commit of `next` with a push and no merge commit, tags `v1.2.0` on it, creates the GitHub Release and closes those issues. It needs `GITHUB_TOKEN`, and `GOP_RELEASE_KEY`: the path of the repository's deploy key, the only one `main`'s ruleset lets push. No `--senza-release`: `deb.yml` and `windows-installer.yml` do not create the release, they attach the `.deb` and `spinema-installer.exe` to it once it is published, built from the tag.
 3. `install.sh`, `update.sh` and the Docker image write the tag into a `version` file next to the program. Users update with `scripts/update.sh`.
 
 The version numbers follow what changes for users: a new feature or a new kind of disc is a minor release (1.1 → 1.2), a fix only is a patch (1.1.0 → 1.1.1).
