@@ -18,6 +18,7 @@ import ctypes.util
 import glob
 import logging
 import os
+import platform
 import re
 import stat
 import string
@@ -37,6 +38,9 @@ log = logging.getLogger("bd3d_fs")
 LINUX = sys.platform == "linux"
 MACOS = sys.platform == "darwin"
 WINDOWS = sys.platform == "win32"
+# VideoToolbox has a constant bitrate mode only on Apple Silicon (#99). A Python
+# run under Rosetta reports x86_64 and so gets the Intel arguments: still valid
+APPLE_SILICON = MACOS and platform.machine() == "arm64"
 
 # fcntl is POSIX only: importing it unconditionally would crash this module (and
 # everything that imports it, down to bd3d_fs.py) on Windows before drive_status()

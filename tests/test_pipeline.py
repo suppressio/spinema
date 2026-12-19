@@ -322,3 +322,61 @@ def test_only_ffmpeg_saying_so_counts_as_an_encoder_that_could_not_open() -> Non
     assert not pipeline.encoder_could_not_open([
         "[vost#0:0/libx264 @ 0x55e8] [enc:libx264 @ 0x55e8] Could not open encoder before EOF"])
     assert not pipeline.encoder_could_not_open([])
+
+
+# --- #99: the encoder list per platform, h264_videotoolbox only when forced --------
+
+def test_auto_tries_the_gpus_then_x264_on_linux_and_windows(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pipeline, "MACOS", False)
+    assert pipeline.auto_encoders() == ["nvenc", "vaapi", "x264"]
+
+
+def test_auto_is_x264_on_macos_without_any_test_encode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Until #308 checks it on a real Mac, an untested h264_videotoolbox that went
+    over muxrate would break the byte <-> time mapping: auto does not try it."""
+    monkeypatch.setattr(pipeline, "MACOS", True)
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **kw: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(pipeline.subprocess, "run", run)
+    assert pipeline.auto_encoders() == ["x264"]
+    assert pick_encoder("auto") == ("x264", "")
+    assert calls == []
+
+
+@pytest.mark.parametrize(("apple_silicon", "constant"), [(True, True), (False, False)])
+def test_videotoolbox_args(monkeypatch: pytest.MonkeyPatch, apple_silicon: bool,
+                           constant: bool) -> None:
+    """Constant bitrate where VideoToolbox has it (Apple Silicon); elsewhere the
+    target and its ceiling, the TS muxer's muxrate padding the rest, as for the others."""
+    monkeypatch.setattr(pipeline, "APPLE_SILICON", apple_silicon)
+    args = encoder_args("videotoolbox", 20_000_000)
+    assert args[args.index("-c:v") + 1] == "h264_videotoolbox"
+    assert args[args.index("-b:v") + 1] == args[args.index("-maxrate") + 1] == "20000k"
+    assert args[args.index("-bufsize") + 1] == "10000k"
+    assert ("-constant_bit_rate" in args) == constant
+    if constant:
+        assert args[args.index("-constant_bit_rate") + 1] == "1"
+    assert pipeline.filter_suffix("videotoolbox") == ""
+
+
+def test_forced_videotoolbox_on_macos(monkeypatch: pytest.MonkeyPatch,
+                                      caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setattr(pipeline, "MACOS", True)
+    monkeypatch.setattr(pipeline.subprocess, "run", _runner({"h264_videotoolbox": True}))
+    assert pick_encoder("videotoolbox") == ("videotoolbox", "")
+    assert "never run on a real Mac" in caplog.text
+    monkeypatch.setattr(pipeline.subprocess, "run", _runner({}))
+    with pytest.raises(SystemExit, match="videotoolbox: the test encode failed"):
+        pick_encoder("videotoolbox")
+
+
+def test_forced_videotoolbox_elsewhere_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pipeline, "MACOS", False)
+    monkeypatch.setattr(pipeline.subprocess, "run", _runner({"h264_videotoolbox": True}))
+    with pytest.raises(SystemExit, match="videotoolbox: only on macOS"):
+        pick_encoder("videotoolbox")

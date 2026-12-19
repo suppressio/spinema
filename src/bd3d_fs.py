@@ -457,8 +457,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="another animation for 3D movies only, side by side (3840x1080)")
     parser.add_argument("--encoder", choices=["auto", *ENCODERS], default="auto",
                         help="auto (default) = NVENC, else VAAPI (Intel GPU), else x264 on "
-                             "the CPU, each tried with a real test encode; nvenc/vaapi/x264 "
-                             "forces one, stopping at startup if its test encode fails")
+                             "the CPU, each tried with a real test encode (x264 on macOS); "
+                             "nvenc/vaapi/x264/videotoolbox forces one, stopping at startup "
+                             "if its test encode fails (videotoolbox: macOS only, untested "
+                             "on a real Mac)")
     parser.add_argument("--share", choices=["samba", "dlna", "both"], default="samba",
                         help="samba (default): mount the files for Samba, as before. dlna: "
                              "announce them over DLNA/UPnP instead, for players that browse a "
