@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Self, cast, override
+from typing import IO, Any, Self, cast, override
 from unittest.mock import Mock, patch
 
 import pytest
@@ -687,6 +687,47 @@ def test_an_encoder_that_cannot_open_restarts_the_pipeline_once_with_x264(
     assert "h264_vaapi" not in later.encode_args and "libx264" in later.encode_args
     assert_movie(later.read(0, 4096), 0)
     assert machine.codecs[-1] == "libx264"
+
+
+def test_a_stop_while_the_x264_pipeline_starts_is_not_a_failure(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """The player goes away (stop()) just as the pipeline is started again with
+    x264 (#273): the new chain is killed at once and not kept, and neither the
+    restart nor the pipeline is reported as failed."""
+    machine = GpuShyMachine(ffmpeg_that_cannot_open_nvenc(tmp_path))
+    vf = vfile(tmp_path, encoder="nvenc")
+    chains: list[ProcessChain] = []
+    stopped: list[Generator] = []
+
+    class RecordedChain(ProcessChain):
+        def __init__(self, stages: Sequence[Sequence[str]], *,
+                     env: dict[str, str] | None = None,
+                     stderr: IO[Any] | int | None = None) -> None:
+            super().__init__(stages, env=env, stderr=stderr)
+            chains.append(self)
+
+    def stop_when_x264_starts(source: Source, start: float, output_args: list[str],
+                              filter_suffix: str = "") -> list[list[str]]:
+        stages = machine(source, start, output_args, filter_suffix)
+        if machine.codecs == ["h264_nvenc", "libx264"] and not stopped:
+            stopped.append(vf.gens[0])    # the restart runs on the pump of a listed pipeline
+            stopped[0].stop()             # the player's close, at this very moment
+        return stages
+
+    monkeypatch.setattr(library, "ProcessChain", RecordedChain)
+    monkeypatch.setattr(library, "decode_command", stop_when_x264_starts)
+    caplog.set_level(logging.WARNING, logger="bd3d_fs")
+    gen = vf._generator_for(0, 4096)
+    assert gen is not None
+    wait_for_eof(gen)
+    assert stopped == [gen] and machine.codecs == ["h264_nvenc", "libx264"]
+    assert len(chains) == 2
+    nvenc, x264 = chains
+    assert gen.chain is nvenc                         # the x264 chain was not kept ...
+    assert all(p.poll() is not None for p in x264.processes)   # ... and does not run
+    assert gen.restarted and gen.stopped and not gen.failed
+    assert "restarting the pipeline with x264 failed" not in caplog.text
+    assert "the pipeline failed" not in caplog.text
 
 
 def test_a_pipeline_failing_after_its_output_began_is_not_restarted(
