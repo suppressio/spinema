@@ -27,10 +27,10 @@ import socket
 import sys
 import threading
 import time
-from typing import BinaryIO
+from typing import BinaryIO, NoReturn
 
 from bdmv import PlayItem, m2ts_seek, open_ssif, parse_clpi, parse_mpls, ssif_seek
-from bluray import Disc
+from bluray import Disc, ReadError
 from ssif_demux import BASE_PID, SOURCE_PACKET, SsifDemuxer, timestamp
 
 PAT_PID, PMT_PID = 0x0000, 0x0100
@@ -313,9 +313,11 @@ class Remux2D:
         self.lo: int | None = None
         self.hi: int | None = None
         self.broken = False
+        self.video_pts: int | None = None   # 90 kHz, clip timeline: the last video PES kept
 
     def set_clip(self, delta: int, in_pts: int, out_pts: int) -> None:
         self.delta, self.lo, self.hi = delta, in_pts, out_pts
+        self.video_pts = None
 
     def _keep(self, pid: int, pts: int | None) -> bool:
         """Whether the PES starting now is forwarded."""
@@ -329,7 +331,11 @@ class Remux2D:
         elif pid != BASE_PID and pid not in self.started and \
                 (pts - self.anchor_pts) % (1 << 33) >= 1 << 32:
             return False
-        return self.lo is None or self.hi is None or self.lo <= pts < self.hi
+        if self.lo is not None and self.hi is not None and not self.lo <= pts < self.hi:
+            return False
+        if pid == BASE_PID:
+            self.video_pts = pts
+        return True
 
     def feed(self, unit: bytes) -> None:
         buf = bytearray()
@@ -366,6 +372,22 @@ def _clip_delta(starts: list[float], items: list[PlayItem], i: int, first: int) 
             - 2 * (items[i].in_time - items[first].in_time))
 
 
+def _clock(seconds: float) -> str:
+    """4150.2 -> '01:09:10', a position as a clock shows it."""
+    return time.strftime("%H:%M:%S", time.gmtime(seconds))
+
+
+def _give_up(error: ReadError, clip: str, into_title: float) -> NoReturn:
+    """A unit the drive could not read, again after bluray's retries. Say where it
+    is and end the title with a failed exit: the pipeline is a failed one then,
+    which the program reports with this line and the player sees as an error.
+    Before #273 it ended like a title that was over, in silence, and the player
+    waited for the rest of the movie forever."""
+    sys.stderr.write(f"disc_reader: {error.strerror} (clip {clip}, {_clock(into_title)} into "
+                     "the title): giving up, the title ends here\n")
+    raise SystemExit(1)
+
+
 def run_2d(disc: Disc, items: list[PlayItem], starts: list[float], first: int, start: float,
            audio_pids: set[int]) -> None:
     out = sys.stdout.buffer
@@ -382,10 +404,19 @@ def run_2d(disc: Disc, items: list[PlayItem], starts: list[float], first: int, s
                 sys.stderr.write(f"disc_reader: clip {item.clip} from {starts[i]:.3f}s\n")
             remux.set_clip(_clip_delta(starts, items, i, first), 2 * item.in_time,
                            2 * item.out_time)
+            # where a read error would leave us: the last timestamp forwarded when
+            # there was one, else where the clip was started from
+            into_title = starts[i] + (sp.time if i == first else 0.0)
             with disc.open(f"BDMV/STREAM/{item.clip}.m2ts") as f:
                 f.seek(offset)
-                while (unit := f.read_unit()) and not remux.broken:
-                    remux.feed(unit)
+                try:
+                    while (unit := f.read_unit()) and not remux.broken:
+                        remux.feed(unit)
+                except ReadError as e:
+                    if remux.video_pts is not None:
+                        into_title = starts[i] + (remux.video_pts / 90000
+                                                  - item.in_time / 45000)
+                    _give_up(e, item.clip, into_title)
             if remux.broken:
                 break
     finally:
@@ -406,6 +437,7 @@ def run_3d(disc: Disc, items: list[PlayItem], starts: list[float], first: int, s
             if i == first:
                 sp = ssif_seek(item, base, dep, start - starts[i])
                 offset, demux = sp.ssif_offset, SsifDemuxer(start_pts=sp.pts90)
+                into_title = starts[i] + sp.time     # where a read error would leave us
                 sys.stderr.write(f"disc_reader: clip {item.clip}, keyframe "
                                  f"{starts[i] + sp.time:.3f}s, ssif offset {offset}\n")
                 if audio_port:
@@ -416,17 +448,23 @@ def run_3d(disc: Disc, items: list[PlayItem], starts: list[float], first: int, s
                 # timeline of the first one (the video is just a sequence
                 # of frames, numbered by the encoder)
                 offset, demux = 0, SsifDemuxer()
+                into_title = starts[i]
                 sys.stderr.write(f"disc_reader: clip {item.clip} from {starts[i]:.3f}s\n")
             if tap:
                 tap.set_clip(_clip_delta(starts, items, i, first), 2 * item.in_time,
                              2 * item.out_time)
             with open_ssif(disc, item, base, dep) as f:
                 f.seek(offset)
-                while (unit := f.read_unit()) and not video.broken:
-                    if tap:
-                        tap.feed(unit)
-                    for au in demux.feed(unit):
-                        video.write(au)
+                try:
+                    while (unit := f.read_unit()) and not video.broken:
+                        if tap:
+                            tap.feed(unit)
+                        for au in demux.feed(unit):
+                            video.write(au)
+                except ReadError as e:
+                    # no timestamp of our own here (the demuxer's): the clip's
+                    # start, or the keyframe it was started from, says where
+                    _give_up(e, item.clip, into_title)
                 for au in demux.flush():
                     video.write(au)
             if video.broken:

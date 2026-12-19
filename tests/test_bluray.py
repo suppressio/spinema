@@ -1,9 +1,12 @@
 import ctypes
+import errno
 import subprocess
+from typing import Any, cast
 
 import pytest
 
 import bluray
+from bluray import AACS_UNIT
 
 FOUND = ("internal.c:158: [bdplus] Found cached conversion table at "
          "/home/u/.config/bdplus/convtab/839F01323FC980EF69E9EF047CDA0EAC_PREDATOR_2_F4.bin\n")
@@ -275,3 +278,120 @@ def test_disc_volume_id_falls_back_to_the_os_label(
     assert disc.info().volume_id == expected
     assert calls == asked
     disc.close()
+
+
+# --- reading a stream file ------------------------------------------------------
+
+class FakeBdFile:
+    """libbluray's BD_FILE_H for one stream file: `data` read in whole 6144-byte
+    units; `fail_at` the units the drive cannot read (`fail_times` times: once is
+    a miss the next pass reads, always is a damaged spot), `short` how many bytes
+    a read starting at that offset answers (the drive failing inside a unit).
+    DiscFile talks to it through h.contents, as it does to libbluray's struct."""
+
+    def __init__(self, data: bytes, fail_at: set[int] | None = None, fail_times: int = 1,
+                 short: dict[int, int] | None = None) -> None:
+        self.data = data
+        self.fail_at, self.fail_times = fail_at or set(), fail_times
+        self.short = short or {}
+        self.failures: dict[int, int] = {}
+        self.contents: Any = self
+        self.pos = 0
+        self.reads: list[tuple[int, int]] = []       # (offset, size) of each read
+        self.closed = False
+
+    def read(self, h: object, buf: "ctypes.Array[ctypes.c_char]", size: int) -> int:
+        self.reads.append((self.pos, size))
+        if self.pos in self.fail_at and self.failures.get(self.pos, 0) < self.fail_times:
+            self.failures[self.pos] = self.failures.get(self.pos, 0) + 1
+            return -1                                  # libudfread: the drive did not answer
+        unit = self.data[self.pos:self.pos + min(self.short.get(self.pos, size), size)]
+        ctypes.memmove(buf, unit, len(unit))
+        self.pos += len(unit)
+        return len(unit)
+
+    def seek(self, h: object, offset: int, whence: int) -> int:
+        assert whence == 0
+        self.pos = offset
+        return offset
+
+    def close(self, h: object) -> None:
+        self.closed = True
+
+
+def disc_file(handle: FakeBdFile, monkeypatch: pytest.MonkeyPatch) -> bluray.DiscFile:
+    monkeypatch.setattr(bluray, "READ_RETRY_PAUSE", 0)     # no waiting in a test
+    return bluray.DiscFile(cast("Any", handle), "BDMV/STREAM/00098.m2ts")
+
+
+NULL_UNIT = b"\x00" * 4 + b"\x47\x1f\xff\x10" + b"\xff" * 184
+DATA = NULL_UNIT * 32 * 3 + b"\x11" * 1000        # three whole units, a short last one
+
+
+def test_read_unit_to_the_end_of_the_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    handle = FakeBdFile(DATA)
+    f = disc_file(handle, monkeypatch)
+    assert [f.read_unit() for _ in range(5)] == [
+        DATA[:AACS_UNIT], DATA[AACS_UNIT:2 * AACS_UNIT], DATA[2 * AACS_UNIT:3 * AACS_UNIT],
+        DATA[3 * AACS_UNIT:], b""]
+    assert f.pos == len(DATA)                           # a short unit: not unit-aligned any more
+    assert f.read_unit() == b"" and handle.reads[-1] == (len(DATA), AACS_UNIT)
+
+
+def test_a_unit_the_drive_misses_is_read_again(monkeypatch: pytest.MonkeyPatch,
+                                               capfd: pytest.CaptureFixture[str]) -> None:
+    """libbluray answers -1 when the drive cannot read a unit and 0 only at the end
+    of the file; a unit that could not be read is asked for again from its first
+    byte, and a drive that misses one often reads it on the next pass (#273)."""
+    handle = FakeBdFile(DATA, fail_at={AACS_UNIT})
+    f = disc_file(handle, monkeypatch)
+    assert f.read_unit() == DATA[:AACS_UNIT]
+    assert f.read_unit() == DATA[AACS_UNIT:2 * AACS_UNIT]
+    assert f.read_unit() == DATA[2 * AACS_UNIT:3 * AACS_UNIT]
+    assert f.read_unit() == DATA[3 * AACS_UNIT:] and f.read_unit() == b""
+    # the second unit was asked for twice: the miss, then the same offset again
+    assert handle.reads[1:3] == [(AACS_UNIT, AACS_UNIT), (AACS_UNIT, AACS_UNIT)]
+    assert "read error in BDMV/STREAM/00098.m2ts at offset 6144: trying again (2 of 3)" \
+        in capfd.readouterr().err
+
+
+def test_a_damaged_spot_is_a_read_error_not_the_end_of_the_file(
+        monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    """Before #273 the -1 was taken for the end of the file: a clip ended there
+    in silence and the player waited for the rest of the movie forever."""
+    handle = FakeBdFile(DATA, fail_at={AACS_UNIT}, fail_times=99)
+    f = disc_file(handle, monkeypatch)
+    assert f.read_unit() == DATA[:AACS_UNIT]
+    with pytest.raises(bluray.ReadError) as e:
+        f.read_unit()
+    assert e.value.errno == errno.EIO
+    assert "offset 6144" in str(e.value)
+    assert handle.reads[1:] == [(AACS_UNIT, AACS_UNIT)] * bluray.READ_ATTEMPTS
+    assert f.pos == AACS_UNIT                           # nothing was read past the spot
+    assert "trying again (3 of 3)" in capfd.readouterr().err
+    with pytest.raises(bluray.ReadError):
+        f.read_unit()                                   # it does not get better by itself
+
+
+def test_read_all_raises_a_read_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A navigation file (playlist, clip info) the drive cannot read is an error the
+    disc's open reports, not a file cut short that the parsers then misread."""
+    handle = FakeBdFile(DATA, fail_at={0}, fail_times=99)
+    f = disc_file(handle, monkeypatch)
+    with pytest.raises(bluray.ReadError):
+        f.read_all()
+    assert f.pos == 0
+
+
+def test_no_second_read_of_the_rest_of_a_short_unit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """libbluray reads whole units only: when a unit came back short because the
+    drive failed inside it, its rest cannot be asked for again without handing
+    out bytes twice. A read error right after it is final at once."""
+    half = AACS_UNIT + 4096                      # two blocks read, the third failed
+    handle = FakeBdFile(DATA, short={AACS_UNIT: 4096}, fail_at={half}, fail_times=99)
+    f = disc_file(handle, monkeypatch)
+    assert len(f.read_unit()) == AACS_UNIT
+    assert f.read_unit() == DATA[AACS_UNIT:half] and f.pos == half
+    with pytest.raises(bluray.ReadError):
+        f.read_unit()
+    assert handle.reads == [(0, AACS_UNIT), (AACS_UNIT, AACS_UNIT), (half, AACS_UNIT)]

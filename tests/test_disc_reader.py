@@ -1,3 +1,4 @@
+import errno
 import io
 import os
 import runpy
@@ -6,13 +7,14 @@ import sys
 import threading
 import time
 import types
-from typing import Any, Self, override
+from typing import Any, Self, cast, override
 from unittest.mock import Mock
 
 import pytest
 
+import bluray
 import disc_reader
-from builders import pes, pmt_packet, pmt_section, source_packets, ts_packets
+from builders import clpi, pes, pmt_packet, pmt_section, source_packets, ts_packets
 from disc_reader import (
     AudioTap,
     Remux2D,
@@ -296,17 +298,20 @@ UNIT = 6144
 
 class StreamFile:
     """A .m2ts or .ssif of a fake disc, read in 6144-byte units like bluray.DiscFile
-    reads a real one: `data`, then the end of the file."""
+    reads a real one: `data`, then the end of the file. A unit listed in `fail_at`
+    is one the drive cannot read even again: what bluray.DiscFile.read_unit()
+    raises after its retries."""
 
-    pos = 0
-
-    def __init__(self, data: bytes) -> None:
-        self.data = data
+    def __init__(self, data: bytes, path: str = "", fail_at: set[int] | None = None) -> None:
+        self.data, self.path, self.fail_at = data, path, fail_at or set()
+        self.pos = 0
 
     def seek(self, offset: int) -> None:
         self.pos = offset
 
     def read_unit(self) -> bytes:
+        if self.pos in self.fail_at:
+            raise bluray.ReadError(errno.EIO, f"read error in {self.path} at offset {self.pos}")
         unit = self.data[self.pos:self.pos + UNIT]
         self.pos += len(unit)
         return unit
@@ -321,15 +326,27 @@ class StreamFile:
         self.close()
 
 
-class StreamDisc(FakeBluray):
-    """FakeBluray's playlists and clips, with every stream file holding `data`."""
+KEYFRAME = 450_048                   # 45 kHz: disc_stream()'s frames start at 10.0s
 
-    def __init__(self, data: bytes) -> None:
+
+class StreamDisc(FakeBluray):
+    """FakeBluray's playlists, with every stream file holding `data`; its clips have
+    two entry points, at 0 and at the keyframe disc_stream()'s video starts from."""
+
+    def __init__(self, data: bytes, fail_at: set[int] | None = None) -> None:
         super().__init__()
-        self.data = data
+        self.data, self.fail_at = data, fail_at
+        self.files: dict[str, StreamFile] = {}
+
+    def read_file(self, path: str) -> bytes:
+        if not path.endswith(".clpi"):
+            return super().read_file(path)
+        dep = path.rsplit("/", 1)[1][:5] in ("00132", "00134")
+        return clpi(3_000_000, [(0, 0), (KEYFRAME, 0)], extents=[0],
+                    pid=0x1012 if dep else 0x1011)
 
     def open(self, path: str) -> StreamFile:
-        return StreamFile(self.data)
+        return self.files.setdefault(path, StreamFile(self.data, path, self.fail_at))
 
     def __enter__(self) -> Self:
         return self
@@ -364,7 +381,7 @@ def reader_process(disc: StreamDisc, mode: str, monkeypatch: pytest.MonkeyPatch,
     def open_disc(path: str) -> StreamDisc:
         return disc
 
-    fake.Disc = open_disc
+    fake.Disc, fake.ReadError = open_disc, bluray.ReadError
     monkeypatch.setitem(sys.modules, "bluray", fake)
     monkeypatch.setattr(sys, "argv", ["disc_reader.py", "/dev/sr0", "--playlist", playlist,
                                       "--start", "0", "--mode", mode])
@@ -378,8 +395,8 @@ def reader_process(disc: StreamDisc, mode: str, monkeypatch: pytest.MonkeyPatch,
 
 
 @pytest.mark.parametrize("mode", ["2d", "3d"])
-def test_reader_exits_0_after_the_end_of_the_title(
-        monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+def test_reader_exits_0_after_the_end_of_the_title(monkeypatch: pytest.MonkeyPatch,
+                                                   mode: str) -> None:
     """run_2d() and run_3d() closed sys.stdout at the end, and the exit's os.dup2
     then raised ValueError: a Traceback at the end of every pipeline log section
     and exit code 1, so every pipeline that reached its end looked failed (#273)."""
@@ -393,3 +410,55 @@ def test_reader_exits_0_after_the_end_of_the_title(
     assert not stdout.closed and disc.closed
     if mode == "2d":
         assert stdout.buffer.getvalue().startswith(b"\x47")     # the filtered TS
+
+
+NULL_SOURCE_PACKET = b"\x00" * 4 + b"\x47\x1f\xff\x10" + b"\xff" * 184
+
+
+def read_a_title(monkeypatch: pytest.MonkeyPatch, mode: str, fail_at: set[int],
+                start: str = "0") -> int:
+    """disc_reader.main() for a 2D (playlist 00080) or 3D (00070) fake title whose
+    stream cannot be read at the given offsets: the exit code it raises."""
+    data = source_packets(disc_stream())
+    end_of_data = (len(data) + UNIT - 1) // UNIT * UNIT
+    data += NULL_SOURCE_PACKET * ((end_of_data - len(data)) // 192)
+    disc = StreamDisc(data, fail_at)
+
+    def open_disc(path: str) -> StreamDisc:
+        return disc
+
+    monkeypatch.setattr(disc_reader, "Disc", open_disc)
+    monkeypatch.setattr(sys, "argv", ["disc_reader.py", "/dev/sr0",
+                                      "--playlist", "00080" if mode == "2d" else "00070",
+                                      "--start", start, "--mode", mode])
+    with pytest.raises(SystemExit) as e:
+        disc_reader.main()
+    return int(cast("int", e.value.code))
+
+
+@pytest.mark.parametrize(("mode", "clip", "stream", "clock"), [
+    # 2D: the last video timestamp forwarded says how far (10.1s); 3D: where the
+    # clip was started from, its keyframe (9.9s into the title)
+    ("2d", "00200", "BDMV/STREAM/00200.m2ts", "00:00:10"),
+    ("3d", "00131", "BDMV/STREAM/SSIF/00131.ssif", "00:00:09")])
+def test_a_read_error_ends_the_title_as_a_failure(
+        monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], mode: str,
+        clip: str, stream: str, clock: str) -> None:
+    """A unit the drive cannot read ended the clip exactly like its last one, in
+    silence (#273). Now the pipeline log says the clip, the offset and how far
+    into the title it is, and the exit is nonzero: a failed stage, which the
+    program reports and the player sees as an error, not the end of the movie."""
+    data = source_packets(disc_stream())
+    spot = (len(data) + UNIT - 1) // UNIT * UNIT        # the first unit past the data
+    assert read_a_title(monkeypatch, mode, fail_at={spot}, start="10.01") == 1
+    assert (f"disc_reader: read error in {stream} at offset {spot} "
+            f"(clip {clip}, {clock} into the title): giving up, the title ends here"
+            in capfd.readouterr().err)
+
+
+def test_a_read_error_before_any_frame_names_the_keyframe(
+        monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    """Nothing was forwarded yet: where the clip was started from says how far into
+    the title the spot is."""
+    assert read_a_title(monkeypatch, "2d", fail_at={0}) == 1
+    assert "at offset 0 (clip 00200, 00:00:00 into the title)" in capfd.readouterr().err

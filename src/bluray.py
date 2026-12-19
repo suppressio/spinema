@@ -10,12 +10,14 @@ libbluray picks the AACS/BD+ backend when the disc is opened:
 """
 import contextlib
 import ctypes
+import errno
 import functools
 import os
 import re
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Generator
 from ctypes import (
     CFUNCTYPE,
@@ -41,6 +43,8 @@ if TYPE_CHECKING:
     from ctypes import _Pointer  # pyright: ignore[reportPrivateUsage]  # only in typeshed's ctypes
 
 AACS_UNIT = 6144   # the decrypting reader returns exactly one aligned unit per call
+READ_ATTEMPTS = 3                # a unit the drive could not read is asked for this many times
+READ_RETRY_PAUSE = 0.5           # seconds before each new attempt, times its number
 
 
 def _load() -> ctypes.CDLL:
@@ -229,6 +233,10 @@ def _capture_log() -> Generator[list[str]]:
 TITLES_RELEVANT = 0x03
 
 
+class ReadError(OSError):
+    """The drive could not read a unit of a file, READ_ATTEMPTS times (EIO)."""
+
+
 class DiscFile:
     """A file on the disc, read-only, decrypted if it is an encrypted stream."""
 
@@ -236,6 +244,7 @@ class DiscFile:
         self._h: _Pointer[_BDFile] | None = handle
         self.path = path
         self._buf = ctypes.create_string_buffer(AACS_UNIT)
+        self.pos = 0                # file offset of the next unit read_unit() starts from
 
     def seek(self, offset: int) -> None:
         """Seek to a multiple of 6144 bytes (streams can only be decrypted per unit)."""
@@ -244,14 +253,42 @@ class DiscFile:
         h = self._handle()
         if h.contents.seek(h, offset, 0) < 0:
             raise OSError(f"seek failed in {self.path}")
+        self.pos = offset
 
     def read_unit(self) -> bytes:
-        """Next 6144-byte unit ('' at end of file)."""
+        """Next 6144-byte unit: shorter at the end of the file, then ''.
+
+        libbluray's read() answers 0 at the end of the file and -1 when the drive
+        could not read the unit (libudfread, for a disc or an ISO; libbluray's own
+        file layer on Windows). Such a unit is asked for again, from its first
+        byte: a drive that misses one often reads it on the next pass. Still
+        nothing after READ_ATTEMPTS: ReadError. Before #273 the -1 was taken for
+        the end of the file, and a title ended there in silence.
+        Known limit: a file of a plain folder on Linux (libbluray's file layer)
+        answers 0 for a failed read() as well, and still ends the file here."""
         h = self._handle()
-        n: int = h.contents.read(h, self._buf, AACS_UNIT)
-        return self._buf.raw[:n] if n > 0 else b""
+        start = self.pos
+        for attempt in range(READ_ATTEMPTS):
+            n: int = h.contents.read(h, self._buf, AACS_UNIT)
+            if n >= 0:
+                self.pos += n
+                return self._buf.raw[:n]
+            if start % AACS_UNIT:
+                # the unit before came back short, the drive failing inside it:
+                # libbluray reads whole units only, so its rest cannot be asked
+                # for again without handing out bytes twice
+                break
+            if attempt < READ_ATTEMPTS - 1:
+                sys.stderr.write(f"bluray: read error in {self.path} at offset {start}: "
+                                 f"trying again ({attempt + 2} of {READ_ATTEMPTS})\n")
+                time.sleep(READ_RETRY_PAUSE * (attempt + 1))
+                self.seek(start)
+        raise ReadError(errno.EIO, f"read error in {self.path} at offset {start}")
 
     def read_all(self) -> bytes:
+        """The whole file; ReadError when the drive cannot read a unit of it, which
+        the disc's open reports as such (a navigation file is never a cut-short
+        one the parsers misread)."""
         out = bytearray()
         while unit := self.read_unit():
             out += unit
