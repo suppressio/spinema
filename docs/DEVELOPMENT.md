@@ -44,7 +44,8 @@ How to run the program from a clone, where things are in the code, what the test
 | `src/bdmv.py` | Blu-ray navigation files: playlists (MPLS), clip info (CLPI), seeking in the `.ssif`. |
 | `src/disc_reader.py` | Reads a Blu-ray title from a given time. 3D: video for edge264 on stdout and audio to ffmpeg over loopback TCP. 2D: one filtered TS stream. It runs as its own process. |
 | `src/ssif_demux.py` | Splits the 3D `.ssif` stream into H.264 plus MVC for edge264. |
-| `src/dvd.py` | libdvdread through ctypes, the IFO files, the choice of the main title or the episodes, and the exact seek. |
+| `src/dvd.py` | libdvdread through ctypes, the IFO files, and the exact seek; its titles are chosen by `title_choice.py`. |
+| `src/title_choice.py` | What to offer from a disc: the movie, or the episodes of a series (`choose_titles()`), judged on the content of the titles. One function for every kind of disc: it sees titles through a small `Protocol` (a number, a duration, segments) and never a disc. The DVD goes through it (`dvd.DvdTitle`); its Blu-ray adapter (`sources.playlist_titles()`) is only measured against `all_on()` by `test_title_comparison.py` so far, the program does not use it. |
 | `src/dvd_reader.py` | Reads a DVD title from a given time as an MPEG program stream for FFmpeg. It runs as its own process. |
 | `src/langs.py` | One spelling per language (ISO 639-2). |
 | `src/lookup.py` | `--lookup` (#84, #69): what TheDiscDB says each title of a disc is (main movie, episode with its numbers, extra) and its name, by the disc's content hash; asked on every insert, no local cache. The same for Blu-ray and DVD: `sources.py` lists the files to fingerprint and picks the titles. |
@@ -87,6 +88,7 @@ They need no disc and no drive, and take a few seconds.
 - `tests/fakes.py` stands in for libbluray and libdvdread (`FakeBluray`, `FakeDvd`).
 - Some tests are property-based ([Hypothesis](https://hypothesis.readthedocs.io), a development dependency only): they generate irregular keyframe timelines and check the invariants of the pipelines. Keep their strategies small: in `test_library.py` every pipeline is a real process.
 - In `test_library.py` a small program stands in for FFmpeg. Whatever is read to its end (the synthetic tail) must end, as `ffmpeg -t` does: one that writes forever fills the memory.
+- `test_title_comparison.py` measures instead of asserting (#181): on every recorded Blu-ray it prints what `all_on()` takes today and what `title_choice.choose_titles()` takes through its Blu-ray adapter, and never fails on a difference. Read it with `.venv/bin/python -m pytest -q -s tests/test_title_comparison.py`.
 
 One test file per module: `test_bdmv.py` for `bdmv.py`, and so on. A fix comes with the test that would have caught the bug.
 
