@@ -8,11 +8,15 @@ a shell:
       | ffmpeg -i - <source audio> ...  # encode + audio -> output
 """
 import glob
+import logging
 import subprocess
 import threading
 from dataclasses import dataclass
 
+from osplatform import APPLE_SILICON, MACOS
 from sources import Source
+
+log = logging.getLogger("bd3d_fs")
 
 # Video encoders, best first. Bitrate is constant (CBR) because the virtual
 # file maps bytes to seconds linearly. VAAPI only encodes frames already in
@@ -26,12 +30,16 @@ ENCODERS = {
               "-b:v", "{b}", "-maxrate", "{b}", "-bufsize", "{half}"],
     "x264": ["-c:v", "libx264", "-preset", "veryfast", "-b:v", "{b}", "-maxrate", "{b}",
              "-bufsize", "{half}", "-x264-params", "nal-hrd=cbr"],
+    # macOS, only when forced (#99): the target and its ceiling, plus
+    # -constant_bit_rate 1 where VideoToolbox has it (encoder_args)
+    "videotoolbox": ["-c:v", "h264_videotoolbox", "-b:v", "{b}", "-maxrate", "{b}",
+                     "-bufsize", "{half}"],
 }
 
 # a per-encoder filter chain appended to the video output of every graph that
 # feeds the encoder (decode_command's branches, VirtualFile.filler_command):
 # h264_vaapi only takes frames already uploaded to the GPU
-FILTER_SUFFIX = {"nvenc": "", "vaapi": "format=nv12,hwupload", "x264": ""}
+FILTER_SUFFIX = {"nvenc": "", "vaapi": "format=nv12,hwupload", "x264": "", "videotoolbox": ""}
 
 
 @dataclass(frozen=True)
@@ -73,7 +81,10 @@ def encoder_codec(encoder: str) -> str:
 def encoder_args(encoder: str, video_bitrate: int, vaapi_device: str = "") -> list[str]:
     kbit = video_bitrate // 1000
     sub = {"{b}": f"{kbit}k", "{half}": f"{kbit // 2}k", "{device}": vaapi_device}
-    return [sub.get(tok, tok) for tok in ENCODERS[encoder]]
+    args = [sub.get(tok, tok) for tok in ENCODERS[encoder]]
+    if encoder == "videotoolbox" and APPLE_SILICON:
+        args += ["-constant_bit_rate", "1"]    # Apple Silicon only (#99)
+    return args
 
 
 def filter_suffix(encoder: str) -> str:
@@ -119,29 +130,50 @@ def _vaapi_device_that_works() -> str | None:
     return None
 
 
+def auto_encoders() -> list[str]:
+    """The encoders --encoder auto tries, in order, on this platform; the last
+    one, x264, is not tested (nothing is left to fall back to). macOS gets x264
+    only: h264_videotoolbox was never run on a real Mac, and one that went over
+    muxrate would break the byte <-> time mapping of the files (seeking), so it
+    is used only when asked for (--encoder videotoolbox) until #308."""
+    if MACOS:
+        return ["x264"]
+    return ["nvenc", "vaapi", "x264"]
+
+
 def pick_encoder(requested: str = "auto") -> tuple[str, str]:
     """(encoder, vaapi_device): vaapi_device is "" unless encoder == "vaapi".
 
-    'auto' tries NVENC, then VAAPI (scanning /dev/dri/renderD*), each with a
-    real test encode, falling back to x264 (CPU, untested: nothing is left to
-    fall back to). A forced encoder (anything but "auto") whose test encode
-    fails stops the program instead of silently falling back."""
+    'auto' tries auto_encoders() in order, each GPU with a real test encode
+    (VAAPI scanning /dev/dri/renderD*), falling back to x264 (CPU, untested:
+    nothing is left to fall back to). A forced encoder (anything but "auto")
+    whose test encode fails stops the program instead of silently falling back."""
     if requested not in ("auto", *ENCODERS):
         raise ValueError(f"unknown encoder {requested!r}")
-    if requested in ("auto", "nvenc") and _test_encode("nvenc"):
-        return "nvenc", ""
+    if requested == "videotoolbox":
+        if not MACOS:
+            raise SystemExit("--encoder videotoolbox: only on macOS")
+        if not _test_encode("videotoolbox"):
+            raise SystemExit("--encoder videotoolbox: the test encode failed, no usable "
+                             "VideoToolbox H.264 encoder here")
+        log.warning("--encoder videotoolbox: h264_videotoolbox was never run on a real Mac "
+                    "(#308); if seeking lands at the wrong time, use the default x264")
+        return "videotoolbox", ""
+    order = auto_encoders() if requested == "auto" else [requested]
+    for encoder in order:
+        if encoder == "x264":
+            if requested == "x264" and not _test_encode("x264"):
+                raise SystemExit("--encoder x264: the test encode failed")
+            return "x264", ""
+        if encoder == "vaapi":
+            device = _vaapi_device_that_works()
+            if device is not None:
+                return "vaapi", device
+        elif _test_encode(encoder):
+            return encoder, ""
     if requested == "nvenc":
         raise SystemExit("--encoder nvenc: the test encode failed, no usable NVENC GPU here")
-    if requested in ("auto", "vaapi"):
-        device = _vaapi_device_that_works()
-        if device is not None:
-            return "vaapi", device
-        if requested == "vaapi":
-            raise SystemExit("--encoder vaapi: the test encode failed on every "
-                             "/dev/dri/renderD* device")
-    if requested == "x264" and not _test_encode("x264"):
-        raise SystemExit("--encoder x264: the test encode failed")
-    return "x264", ""
+    raise SystemExit("--encoder vaapi: the test encode failed on every /dev/dri/renderD* device")
 
 
 # ffmpeg's words when it cannot open an encoder (fftools/ffmpeg_enc.c; 4.x ended
