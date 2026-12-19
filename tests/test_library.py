@@ -21,6 +21,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 import library
+import pipeline
 from library import (
     AUDIO_TRACK_MUX,
     NULL_PACKET,
@@ -127,15 +128,17 @@ def small_file_system(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         monkeypatch.setattr(library, name, value)
     monkeypatch.setattr(library, "decode_command", fake_decode)
     monkeypatch.setattr(VirtualFile, "filler_command", fake_filler)
+    pipeline.RUN._fallback = None     # no pipeline fell back to x264: one run per test
     yield
     while _running:
         _running.pop().stop()
 
 
-def vfile(tmp_path: Path, source: FakeSource | None = None,
-          loader: str | None = None) -> VirtualFile:
+def vfile(tmp_path: Path, source: FakeSource | None = None, loader: str | None = None,
+          encoder: str = "x264") -> VirtualFile:
     source = source or FakeSource(str(tmp_path / "disc"))
-    vf = VirtualFile(10, source, "x264", QUALITY, str(tmp_path / "pipeline.log"), loader=loader)
+    vf = VirtualFile(10, source, encoder, QUALITY, str(tmp_path / "pipeline.log"),
+                     loader=loader)
     _running.append(vf)
     return vf
 
@@ -621,19 +624,157 @@ def test_clock_time() -> None:
     assert library.clock_time(59) == "0:00:59"
 
 
+def ffmpeg_that_cannot_open_nvenc(tmp_path: Path, *, after_output: bool = False,
+                                   delay: float = 0.0) -> Path:
+    """A stand-in for the ffmpeg of a pipeline asked for h264_nvenc on a machine
+    where it cannot open: ffmpeg 9.1's lines (NVENC_NO_DEVICE), exit code 234 and
+    not a byte of output (#273); with `after_output`, 4 kB first: a real failure."""
+    code = ["import sys", "import time"]
+    if after_output:
+        code += ["sys.stdout.buffer.write(bytes(4096))", "sys.stdout.buffer.flush()"]
+    if delay:
+        code += [f"time.sleep({delay})"]
+    code += [f"for line in {NVENC_NO_DEVICE!r}: sys.stderr.write(line + chr(10))",
+             "sys.exit(234)"]
+    script = tmp_path / "ffmpeg.py"
+    script.write_text("\n".join(code) + "\n")
+    return script
+
+
+class GpuShyMachine:
+    """decode_command on a machine where h264_nvenc cannot open at 1080p, however
+    well the tiny test encode of pick_encoder() went: a pipeline asked for it runs
+    `script` as its only stage, one asked for any other encoder is the numbered
+    producer."""
+
+    def __init__(self, script: Path) -> None:
+        self.script = script
+        self.codecs: list[str] = []       # the encoders asked for, in order
+
+    def __call__(self, source: Source, start: float, output_args: list[str],
+                 filter_suffix: str = "") -> list[list[str]]:
+        codec = output_args[output_args.index("-c:v") + 1]
+        self.codecs.append(codec)
+        if codec == "h264_nvenc":
+            return [[sys.executable, str(self.script)]]
+        return fake_decode(source, start, output_args, filter_suffix)
+
+
+def test_an_encoder_that_cannot_open_restarts_the_pipeline_once_with_x264(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """#273: pick_encoder()'s test encode is a tiny one and passed with the video
+    memory a local LLM had left; the real 1080p pipeline then failed on h264_nvenc
+    before its first byte. That pipeline is started again with x264, the run keeps
+    x264 (no GPU attempt at every seek), and the log says why."""
+    machine = GpuShyMachine(ffmpeg_that_cannot_open_nvenc(tmp_path))
+    monkeypatch.setattr(library, "decode_command", machine)
+    caplog.set_level(logging.WARNING, logger="bd3d_fs")
+    vf = vfile(tmp_path, encoder="nvenc")
+    assert vf.encoder == "nvenc" and "h264_nvenc" in vf.encode_args
+    assert_movie(vf.read(0, 4096), 0)               # the movie, from the restarted pipeline
+    assert machine.codecs == ["h264_nvenc", "libx264"]
+    assert vf.gens[0].restarted and not vf.gens[0].failed
+    assert "the pipeline failed" not in caplog.text
+    assert ("Movie - 3D SBS.ts: ffmpeg could not open the encoder h264_nvenc: restarting the "
+            "pipeline with x264, which this run keeps using (no GPU attempt at every seek): "
+            "[h264_nvenc @ 0x55e8] No capable devices found" in caplog.text)
+    assert vf.encoder == "x264" and "libx264" in vf.encode_args and vf.filter_suffix == ""
+    # the run keeps x264: the pipeline of a jump, and a file added later (a disc
+    # inserted after the fall-back), whatever their encoder was
+    assert_movie(vf.read(300 * BPS, 4096), 300 * BPS)
+    assert machine.codecs == ["h264_nvenc", "libx264", "libx264"]
+    later = vfile(tmp_path, encoder="vaapi")
+    assert "h264_vaapi" not in later.encode_args and "libx264" in later.encode_args
+    assert_movie(later.read(0, 4096), 0)
+    assert machine.codecs[-1] == "libx264"
+
+
+def test_a_pipeline_failing_after_its_output_began_is_not_restarted(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A stage that fails later is a real failure (#273): the reads past its end
+    fail, the warning names it, and no encoder is blamed: the run keeps its own."""
+    machine = GpuShyMachine(ffmpeg_that_cannot_open_nvenc(tmp_path, after_output=True))
+    monkeypatch.setattr(library, "decode_command", machine)
+    caplog.set_level(logging.WARNING, logger="bd3d_fs")
+    vf = vfile(tmp_path, encoder="nvenc")
+    assert vf.read(0, 4096) == bytes(4096)
+    wait_for_eof(vf.gens[0])
+    with pytest.raises(OSError, match=r"ffmpeg\.py exited with code 234"):
+        vf.read(4096, 188)
+    assert machine.codecs == ["h264_nvenc"] and vf.encoder == "nvenc"
+    assert "restarting" not in caplog.text
+    assert "the pipeline failed (ffmpeg.py exited with code 234)" in caplog.text
+
+
+def test_an_encoder_ffmpeg_never_got_to_is_not_blamed(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """ffmpeg wrote nothing and failed, but never tried to open its encoder (its
+    input ended first): x264 would fail the same way, so the GPU stays chosen."""
+    script = tmp_path / "ffmpeg.py"
+    script.write_text("import sys\n"
+                      "for line in " + repr(X264_BAD_PRESET[4:]) + ": sys.stderr.write(line + "
+                      "chr(10))\nsys.exit(183)\n")      # "Could not open encoder before EOF" ...
+    machine = GpuShyMachine(script)
+    monkeypatch.setattr(library, "decode_command", machine)
+    vf = vfile(tmp_path, encoder="nvenc")
+    with pytest.raises(OSError, match=r"ffmpeg\.py exited with code 183"):
+        vf.read(0, 4096)
+    assert machine.codecs == ["h264_nvenc"] and vf.encoder == "nvenc"
+
+
+def test_the_animation_of_the_same_open_falls_back_too(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """The loading animation is asked for the GPU too, and fails in its turn, after
+    the movie's pipeline switched the run: it is restarted with x264 as well, and
+    the log says the switch of the run once."""
+    machine = GpuShyMachine(ffmpeg_that_cannot_open_nvenc(tmp_path))
+    monkeypatch.setattr(library, "decode_command", machine)
+    (tmp_path / "animation.py").write_text(
+        "import sys, time\ntime.sleep(1.0)\n"      # the movie's pipeline fell back first
+        "for line in " + repr(NVENC_NO_DEVICE) + ": sys.stderr.write(line + chr(10))\n"
+        "sys.exit(234)\n")
+    animations: list[str] = []                       # the encoder of each animation started
+
+    def animation(vf: VirtualFile, video_input: list[str], t0: float,
+                  duration: float | None = None, extra: list[str] | None = None, *,
+                  sbs: bool = False) -> list[str]:
+        animations.append(vf.encoder)
+        if vf.encoder == "nvenc":
+            return [sys.executable, str(tmp_path / "animation.py")]
+        return fake_filler(vf, video_input, t0, duration, extra, sbs=sbs)
+
+    monkeypatch.setattr(VirtualFile, "filler_command", animation)
+    caplog.set_level(logging.WARNING, logger="bd3d_fs")
+    vf = vfile(tmp_path, encoder="nvenc", loader="spinner.mp4")
+    assert_movie(vf.read(0, 4096), 0, b"L")         # the animation, restarted with x264
+    gen = vf.gens[0]
+    assert gen.built_with == "x264" and gen.loader is not None
+    assert gen.loader.built_with == "x264" and not gen.loader.failed
+    assert (machine.codecs, animations) == (["h264_nvenc", "libx264"], ["nvenc", "x264"])
+    assert caplog.text.count("which this run keeps using") == 1
+    assert "restarting the loading animation's pipeline with x264 too" in caplog.text
+    assert "the pipeline failed" not in caplog.text
+
+
 def test_pipeline_log_section(tmp_path: Path) -> None:
-    """The lines of one pipeline's section: from where its header ends to the next
-    section (another pipeline may have started meanwhile), in .1 once the log was
-    rotated: what a failure's warning looks for its cause in (#273)."""
+    """What a failure's warning looks for its cause in (#273): the lines of the
+    pipeline log from where a pipeline's header ends on, the headers of the
+    sections begun after it left out (the animation and its movie interleave, and
+    a movie's name may well contain a word like "Error"); in .1 once the log was
+    rotated."""
     path = tmp_path / "pipeline.log"
-    with library.open_pipeline_log(str(path), "first") as f:
+    with library.open_pipeline_log(str(path), "first: Error Movie.ts") as f:
         start = f.tell()
         f.write("output of the first\n")
-    with library.open_pipeline_log(str(path), "second") as f:
+    with library.open_pipeline_log(str(path), "second: Error Movie.ts") as f:
         f.write("output of the second\n")
-    assert library.pipeline_log_section(str(path), start) == ["output of the first"]
+    assert library.pipeline_log_section(str(path), start) == ["output of the first",
+                                                              "output of the second"]
+    assert library.last_error_line([*library.pipeline_log_section(str(path), start),
+                                    "Error opening output file -."]) is None
     path.replace(tmp_path / "pipeline.log.1")
-    assert library.pipeline_log_section(str(path), start) == ["output of the first"]
+    assert library.pipeline_log_section(str(path), start) == ["output of the first",
+                                                              "output of the second"]
     assert library.pipeline_log_section(str(tmp_path / "nowhere.log"), 0) == []
 
 

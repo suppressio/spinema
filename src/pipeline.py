@@ -9,6 +9,7 @@ a shell:
 """
 import glob
 import subprocess
+import threading
 from dataclasses import dataclass
 
 from sources import Source
@@ -61,6 +62,12 @@ QUALITIES = {
 
 def quality_for(source: Source, level: str) -> Quality:
     return QUALITIES[(source.quality_key, level)]
+
+
+def encoder_codec(encoder: str) -> str:
+    """The video codec ffmpeg is asked for: h264_nvenc, h264_vaapi, libx264."""
+    args = ENCODERS[encoder]
+    return args[args.index("-c:v") + 1]
 
 
 def encoder_args(encoder: str, video_bitrate: int, vaapi_device: str = "") -> list[str]:
@@ -135,6 +142,61 @@ def pick_encoder(requested: str = "auto") -> tuple[str, str]:
     if requested == "x264" and not _test_encode("x264"):
         raise SystemExit("--encoder x264: the test encode failed")
     return "x264", ""
+
+
+# ffmpeg's words when it cannot open an encoder (fftools/ffmpeg_enc.c; 4.x ended
+# them with "for output stream #0:0 -- ..."), which encoder_could_not_open() looks for
+_ENCODER_NOT_OPENED = "Error while opening encoder"
+
+
+def encoder_could_not_open(lines: list[str]) -> bool:
+    """Whether ffmpeg said, in these lines of a pipeline log, that it could not
+    open the encoder (#273). Only that is a reason to leave the GPU chosen at
+    start: an ffmpeg that wrote nothing and exited with an error for another
+    reason (an input that gave it nothing: "Could not open encoder before EOF")
+    would only fail the same way again with x264."""
+    return any(_ENCODER_NOT_OPENED in line for line in lines)
+
+
+class _RunEncoder:
+    """The encoder the pipelines of this run are built with: the one pick_encoder()
+    chose at start, or x264 once a pipeline's encoder could not open (#273).
+
+    The startup test encode is a tiny one, 256x256: it fits in the video memory
+    another program left free where the real 1080p encode does not (seen with a
+    local LLM holding 5.5 GB: every pipeline failed with
+    "h264_nvenc ... CUDA_ERROR_OUT_OF_MEMORY"). Retrying the GPU at every seek
+    would pay that failure every time, so the first pipeline to fall back
+    switches the whole run: no per-seek retry, ever."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._fallback: str | None = None
+
+    def now(self, chosen: str) -> str:
+        return self._fallback or chosen
+
+    def fall_back_to_x264(self) -> bool:
+        """x264 from now on, whatever was chosen. True when this call is the one
+        that switched the run; False when another pipeline had already."""
+        with self._lock:
+            if self._fallback is not None:
+                return False
+            self._fallback = "x264"
+            return True
+
+
+RUN = _RunEncoder()
+
+
+def encoder_in_use(chosen: str) -> str:
+    """The encoder to build a pipeline with now: `chosen`, or x264 once a pipeline
+    of this run fell back to it (RUN)."""
+    return RUN.now(chosen)
+
+
+def fall_back_to_x264() -> bool:
+    return RUN.fall_back_to_x264()
 
 
 def decode_command(source: Source, start: float, output_args: list[str],
