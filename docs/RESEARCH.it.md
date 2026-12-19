@@ -824,6 +824,26 @@ Un evento viene creduto subito (`gone_after = 1`). Un lettore che risponde "non 
 - Le distribuzioni che lasciano `events_dfl_poll_msecs` a `0` senza una regola udev che lo imposti per lettore tornano al timer: quali lo facciano non è stato verificato.
 
 
+## Eventi del lettore su Windows: WM_DEVICECHANGE
+
+> Registrato il 2026-12-20 per [#293](https://github.com/suppressio/spinema/issues/293) sulla macchina virtuale `win11` (Windows 11, Python 3.13) con il lettore di RICK passato come `E:`. Nessun disco è stato inserito o tolto a mano.
+
+Su Windows il controllo interrogava il lettore ogni 3 s (`IOCTL_STORAGE_CHECK_VERIFY`). Ora resta in attesa finché Windows dice che un volume è arrivato o se n'è andato, e interroga il lettore una volta per messaggio.
+
+| Osservato / su cui si basa | Si basa su |
+|---|---|
+| Un disco inserito o tolto è un `WM_DEVICECHANGE` con `DBT_DEVICEARRIVAL` / `DBT_DEVICEREMOVECOMPLETE` e un `DEV_BROADCAST_VOLUME` (`dbcv_unitmask`: un bit per lettera di unità, `DBTF_MEDIA` impostato) | documentazione Win32 (`DEV_BROADCAST_VOLUME`); un disco vero non provato |
+| Windows trasmette i messaggi dei volumi solo alle finestre top-level, non alle finestre solo-messaggi (`HWND_MESSAGE`): Spinema tiene quindi una finestra top-level nascosta, mai mostrata, con il suo ciclo dei messaggi in un thread proprio | documentazione Win32 |
+| La finestra nascosta, creata da `pythonw` (senza console) nella sessione interattiva dell'utente, riceve un vero broadcast di sistema: `subst X:` e `subst X: /d` eseguiti in quella sessione hanno svegliato una volta ciascuno il controllo di `X:` | verificato sulla VM (attività pianificata, interattiva, diritti limitati) |
+| Un `WM_DEVICECHANGE` per `F:` non sveglia il controllo di `E:`; arrivo e rimozione per `E:` sì | verificato sulla VM e nel test della CI Windows |
+| Un broadcast da un'altra sessione di logon (un `subst` eseguito via SSH) non arriva alla finestra: le lettere di unità e i loro messaggi appartengono a una sessione. Spinema gira nella sessione dell'utente (figlio del tray), dove arrivano i messaggi del lettore | verificato sulla VM |
+| La finestra non si può creare, o il suo ciclo dei messaggi finisce: il log lo dice e il controllo interroga ogni 3 s, come prima | test unitari |
+
+### Lacune
+
+- Un vero disco inserito, tolto, espulso dal menu del vassoio e scambiato su Windows: per una persona su hardware reale (elenco nella PR).
+
+
 ## Librerie dei dischi su macOS: MakeMKV, Homebrew, dispositivo raw
 
 > Registrato il 2026-12-13 per [#295](https://github.com/suppressio/spinema/issues/295) sulla macchina virtuale `macos-sonoma` (macOS 14.8.9, Intel, Python 3.9 dei Command Line Tools), con MakeMKV 2.1.0 per macOS e un DVD virtuale.

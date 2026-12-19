@@ -824,6 +824,26 @@ An event is believed at once (`gone_after = 1`). A drive that answers "not ready
 - Distributions that leave `events_dfl_poll_msecs` at `0` with no udev rule setting it per drive fall back to the timer: which distributions do so was not surveyed.
 
 
+## Windows drive events: WM_DEVICECHANGE
+
+> Recorded on 2026-12-20 for [#293](https://github.com/suppressio/spinema/issues/293) on the `win11` virtual machine (Windows 11, Python 3.13) with RICK's drive passed through as `E:`. No disc was put in or taken out by hand.
+
+On Windows the watcher used to ask the drive every 3 s (`IOCTL_STORAGE_CHECK_VERIFY`). It now sleeps until Windows says that a volume arrived or went, and asks the drive once per message.
+
+| Observed / relied on | Rests on |
+|---|---|
+| A disc put in or taken out is a `WM_DEVICECHANGE` with `DBT_DEVICEARRIVAL` / `DBT_DEVICEREMOVECOMPLETE` and a `DEV_BROADCAST_VOLUME` (`dbcv_unitmask`: one bit per drive letter, `DBTF_MEDIA` set) | Win32 documentation (`DEV_BROADCAST_VOLUME`); a real disc not tried |
+| Windows broadcasts volume messages to top-level windows only, not to message-only windows (`HWND_MESSAGE`), so Spinema keeps a hidden top-level window, never shown, with its message loop in a thread of its own | Win32 documentation |
+| The hidden window, created from `pythonw` (no console) in the user's interactive session, receives a real system broadcast: `subst X:` and `subst X: /d` run in that session woke the watcher of `X:` once each | verified on the VM (scheduled task, interactive, limited rights) |
+| A `WM_DEVICECHANGE` for `F:` does not wake the watcher of `E:`; arrival and removal for `E:` both do | verified on the VM, and in the Windows CI test |
+| A broadcast from another logon session (a `subst` run over SSH) does not reach the window: drive letters and their messages belong to one session. Spinema runs in the user's session (the tray's child), where the drive's messages arrive | verified on the VM |
+| The window cannot be created, or its message loop ends: the log says so and the watcher asks every 3 s, as before | unit tests |
+
+### Gaps
+
+- A real disc put in, taken out, ejected from the tray menu and swapped on Windows: for a person on real hardware (checklist in the PR).
+
+
 ## macOS disc libraries: MakeMKV, Homebrew, raw device
 
 > Recorded on 2026-12-13 for [#295](https://github.com/suppressio/spinema/issues/295) on the `macos-sonoma` virtual machine (macOS 14.8.9, Intel, Python 3.9 from the Command Line Tools), with MakeMKV 2.1.0 for macOS and a virtual DVD.
