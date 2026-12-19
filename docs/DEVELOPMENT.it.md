@@ -159,7 +159,7 @@ Va nel terminale e in `~/.local/state/spinema/spinema.log`, con la data (`--log`
 | Riga | Significato |
 |---|---|
 | `spinema v1.1.0` | la versione: la prima cosa da chiedere in una segnalazione |
-| `video encoder: nvenc` | NVENC o x264, scelto all'avvio |
+| `video encoder: nvenc` | NVENC, VAAPI o x264, scelto all'avvio (un'esecuzione che ripiega su x264 lo dice, vedi sotto) |
 | `watching /dev/sr0: insert a disc` | un lettore è sorvegliato, anche se è vuoto |
 | `DLNA: spinema announced at http://192.168.1.5:8201/description.xml` | `--share dlna`/`both`: il server HTTP+SSDP è partito, con l'URL da cui un renderer scarica la sua descrizione |
 | `/dev/sr0: disc inserted, opening it` / `disc ejected` | il lettore ha visto entrare o uscire un disco |
@@ -174,7 +174,9 @@ Va nel terminale e in `~/.local/state/spinema/spinema.log`, con la data (`--log`
 | `…: the player receives 62% …, and only 0.5s of movie is ready ahead …` | il player aspetta noi: lì è lento il disco o la decodifica |
 | `…: the player waited 12s for the movie at 1:09:10 …` | una lettura ha aspettato tanto la pipeline: un punto rovinato o sporco del disco, il lettore o la CPU occupati |
 | `…: no reads for 120s, stopping a pipeline (started for …)` | il player si è fermato o è in pausa da tempo |
-| `…: read at … failed` + traceback | un bug, o un disco illeggibile: il player riceve un errore di lettura, il programma va avanti |
+| `…: ffmpeg could not open the encoder h264_nvenc: restarting the pipeline with x264, which this run keeps using (…): [h264_nvenc @ …] No capable devices found` | la GPU non è riuscita ad aprire l'encoder per l'encode vero (visto: la memoria video occupata da un altro programma). Quella pipeline riparte con x264, e da lì in poi ogni pipeline dell'esecuzione usa x264; riavvia spinema per riprovare la GPU |
+| `…: the pipeline failed (disc_reader.py exited with code 1): disc_reader: read error in BDMV/STREAM/00098.m2ts at offset … (clip 00098, 01:09:10 into the title): giving up, the title ends here` | uno stadio è terminato con un errore: quale e come (il suo codice di uscita, o il segnale che l'ha ucciso), poi l'ultima riga di errore di quella pipeline nel log della pipeline. Le letture che cercano ciò che non ha mai prodotto falliscono: il player mostra un errore |
+| `…: read at … failed` + traceback | un bug: una pipeline che è fallita non viene loggata di nuovo qui (l'avviso sopra ne ha detto il perché), il player riceve solo l'errore di lettura; il programma va avanti |
 
 `--debug` aggiunge:
 - ogni salto e le letture del player nei 20 secondi dopo: quanto ha aspettato e se sembrava in pausa;
@@ -187,6 +189,8 @@ Va nel terminale e in `~/.local/state/spinema/spinema.log`, con la data (`--log`
 - `disc_reader: clip 00098, keyframe -0.006s, ssif offset 0`: dove è partito il lettore Blu-ray;
 - `dvd_reader: title 2, VOBU at 600.040s (sector 123456)`: dove è partito il lettore DVD;
 - `dvd_reader: sectors X-Y unreadable, going on from Z`: un punto rovinato, saltato;
+- `bluray: read error in BDMV/STREAM/00098.m2ts at offset 123456: trying again (2 of 3)`: un'unità che il lettore non è riuscito a leggere, chiesta di nuovo dal suo primo byte;
+- `disc_reader: read error in BDMV/STREAM/00098.m2ts at offset 123456 (clip 00098, 01:09:10 into the title): giving up, the title ends here`: ancora illeggibile al terzo tentativo: il titolo finisce lì, e la pipeline conta come fallita;
 - gli avvisi di FFmpeg: "Could not find codec parameters" all'inizio è innocuo, il flusso viene trovato un attimo dopo. Una riga `Error` no.
 
 ---
