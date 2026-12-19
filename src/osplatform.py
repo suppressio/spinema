@@ -324,9 +324,9 @@ class DriveEvents(Protocol):
 
 
 class _PollEvents:
-    """No events (Windows until #293; on Linux where none would come: no libudev,
-    no udev daemon as in a container, or a kernel that does not check the drive
-    by itself, each named in the log): ask every few seconds. The drive can
+    """No events where none would come (Linux: no libudev, no udev daemon as in a
+    container, or a kernel that does not check the drive by itself; Windows: no
+    window for WM_DEVICECHANGE; each named in the log): ask every few seconds. The drive can
     answer "no disc" for a moment when it only spins up, so an eject is two such
     answers in a row."""
     gone_after = 2
@@ -454,9 +454,9 @@ class _OpticalDisks:
             return len(self._subscribers)
 
     def failed(self, why: BaseException) -> None:
-        """The reader thread died after the start: no event will come any more.
-        Every waiter is woken, and from then on waits on the timer (_LinuxEvents)."""
-        log.warning("udev: drive events stopped (%s): asking the drives every %d s",
+        """The receiving thread died after the start: no event will come any more.
+        Every waiter is woken, and from then on waits on the timer (_TrackedEvents)."""
+        log.warning("drive events stopped (%s): asking the drives every %d s",
                     why, POLL_SECONDS)
         with self._lock:
             self.broken = True
@@ -706,14 +706,15 @@ def _media_poll_msecs(device: str) -> int:
         return 0
 
 
-class _UdevEvents:
-    """The udev monitor of this process and who waits for a change of which
-    device: fed by its reader thread (changed()); a plain object, so a test can
-    feed it like the DiskArbitration tracker. A drive may be given by any of
-    its names (/dev/cdrom): every path is resolved before it is compared."""
+class _DeviceWaiters:
+    """Who waits for a change of which drive, fed by the thread that receives the
+    OS's events (changed()): the udev monitor on Linux, the hidden window on
+    Windows. A plain object, so a test can feed it like the DiskArbitration
+    tracker. A drive may be given by any of its names (/dev/cdrom, e:): `name`
+    turns each into the one its events use before they are compared."""
 
-    def __init__(self, realpath: Callable[[str], str] = os.path.realpath) -> None:
-        self._realpath = realpath
+    def __init__(self, name: Callable[[str], str] = os.path.realpath) -> None:
+        self._realpath = name
         self._lock = threading.Lock()
         self._subscribers: list[tuple[str, threading.Event]] = []    # device node -> who waits
         self.broken = False         # the reader thread died: no event will come any more
@@ -741,9 +742,9 @@ class _UdevEvents:
             return len(self._subscribers)
 
     def failed(self, why: BaseException) -> None:
-        """The reader thread died after the start: no event will come any more.
-        Every waiter is woken, and from then on waits on the timer (_LinuxEvents)."""
-        log.warning("udev: drive events stopped (%s): asking the drives every %d s",
+        """The receiving thread died after the start: no event will come any more.
+        Every waiter is woken, and from then on waits on the timer (_TrackedEvents)."""
+        log.warning("drive events stopped (%s): asking the drives every %d s",
                     why, POLL_SECONDS)
         with self._lock:
             self.broken = True
@@ -785,7 +786,7 @@ def _udev_monitor() -> tuple[Any, Any]:   # a ctypes library and its monitor
     return lib, monitor
 
 
-def _start_udev(tracker: _UdevEvents) -> None:
+def _start_udev(tracker: _DeviceWaiters) -> None:
     """Connect a udev monitor for block devices and read it in a thread of its
     own, handing each event to the tracker. Returns once the monitor receives."""
     if not _UDEV_CONTROL.exists():
@@ -824,12 +825,12 @@ def _start_udev(tracker: _UdevEvents) -> None:
         raise OSError(f"cannot watch the drives (udev): {why}")
 
 
-_udev: _UdevEvents | None = None
+_udev: _DeviceWaiters | None = None
 _udev_error: OSError | None = None
 _udev_lock = threading.Lock()
 
 
-def _udev_events() -> _UdevEvents:
+def _udev_events() -> _DeviceWaiters:
     """The one tracker of this process, started at first use. A start that failed
     fails again the same way: no new monitor and thread for every later call
     (drive_events() keeps the timer instead)."""
@@ -838,7 +839,7 @@ def _udev_events() -> _UdevEvents:
         if _udev_error is not None:
             raise _udev_error
         if _udev is None:
-            tracker = _UdevEvents()
+            tracker = _DeviceWaiters()
             try:
                 _start_udev(tracker)
             except OSError as e:
@@ -848,19 +849,15 @@ def _udev_events() -> _UdevEvents:
         return _udev
 
 
-class _LinuxEvents:
-    """Linux: sleeps until udev reports an event for this drive's device node,
-    which the kernel's own check of the drive sends when a disc goes in or
-    out. One answer of "no disc" is the OS saying so: an eject."""
+class _TrackedEvents:
+    """Sleeps until the tracker reports an event for this drive (Linux: udev,
+    Windows: WM_DEVICECHANGE). One answer of "no disc" is the OS saying so: an
+    eject. If the tracker's thread dies, back to the timer (_PollEvents)."""
     gone_after = 1
 
-    def __init__(self, device: str, stop: threading.Event) -> None:
-        if _media_poll_msecs(device) == 0:
-            # a disc put in by hand is then noticed only when something opens the
-            # drive: no event would come for it
-            raise OSError(f"the kernel does not check {device} for a disc by itself")
+    def __init__(self, device: str, stop: threading.Event, tracker: _DeviceWaiters) -> None:
         self._device = device
-        self._tracker = _udev_events()
+        self._tracker = tracker
         self._changed = threading.Event()
         self._changed.set()             # the first pass looks at once, before any event
         self._tracker.subscribe(device, self._changed)
@@ -884,18 +881,199 @@ class _LinuxEvents:
         self._tracker.unsubscribe(self._device, self._changed)
 
 
+class _LinuxEvents(_TrackedEvents):
+    """Linux: udev events for this drive's device node, which the kernel's own
+    check of the drive sends when a disc goes in or out."""
+
+    def __init__(self, device: str, stop: threading.Event) -> None:
+        if _media_poll_msecs(device) == 0:
+            # a disc put in by hand is then noticed only when something opens the
+            # drive: no event would come for it
+            raise OSError(f"the kernel does not check {device} for a disc by itself")
+        super().__init__(device, stop, _udev_events())
+
+
+# Windows: a disc put in or taken out is a WM_DEVICECHANGE (DBT_DEVICEARRIVAL,
+# DBT_DEVICEREMOVECOMPLETE) with a DEV_BROADCAST_VOLUME naming the drive letters
+# and DBTF_MEDIA set. Windows broadcasts it to top-level windows only, not to a
+# message-only one (HWND_MESSAGE), so the program keeps a hidden top-level window
+# with a message loop in a thread of its own: no console or service needed, it
+# works under pythonw and as the tray's child (docs/RESEARCH.md, "Windows drive
+# events: WM_DEVICECHANGE").
+_WM_DEVICECHANGE = 0x0219
+_DBT_DEVICEARRIVAL = 0x8000
+_DBT_DEVICEREMOVECOMPLETE = 0x8004
+_DBT_DEVTYP_VOLUME = 2
+
+
+class _DevBroadcastVolume(ctypes.Structure):
+    _fields_ = [("dbcv_size", ctypes.c_uint32), ("dbcv_devicetype", ctypes.c_uint32),
+                ("dbcv_reserved", ctypes.c_uint32), ("dbcv_unitmask", ctypes.c_uint32),
+                ("dbcv_flags", ctypes.c_uint16)]
+
+
+def _volume_letters(wparam: int, lparam: int) -> list[str]:
+    """The drives ("E:") a WM_DEVICECHANGE is about: those of a volume that
+    arrived or went (its unit mask, bit 0 = A); none for any other message."""
+    if wparam not in (_DBT_DEVICEARRIVAL, _DBT_DEVICEREMOVECOMPLETE) or not lparam:
+        return []
+    volume = _DevBroadcastVolume.from_address(lparam)
+    if volume.dbcv_devicetype != _DBT_DEVTYP_VOLUME:
+        return []
+    return [f"{string.ascii_uppercase[i]}:" for i in range(26) if volume.dbcv_unitmask >> i & 1]
+
+
+def _drive_letter(device: str) -> str:
+    """A drive as WM_DEVICECHANGE names it: "e:", "E:\\" -> "E:"."""
+    return device[:2].upper() if _DRIVE_LETTER.match(device) else device
+
+
+class _WindowsEvents(_TrackedEvents):
+    """Windows: WM_DEVICECHANGE for this drive's letter."""
+
+    def __init__(self, device: str, stop: threading.Event,
+                 tracker: _DeviceWaiters | None = None) -> None:
+        super().__init__(device, stop, tracker if tracker is not None else _window_events())
+
+
+_window: _DeviceWaiters | None = None
+_window_error: OSError | None = None
+_window_lock = threading.Lock()
+_window_handles: dict[int, int] = {}      # id(tracker) -> its window's HWND, for tests
+
+
+def _window_events() -> _DeviceWaiters:
+    """The one tracker of this process, with its hidden window, started at first
+    use. A start that failed fails again the same way (drive_events() keeps the
+    timer instead)."""
+    global _window, _window_error  # noqa: PLW0603  one window per program
+    with _window_lock:
+        if _window_error is not None:
+            raise _window_error
+        if _window is None:
+            tracker = _DeviceWaiters(_drive_letter)
+            try:
+                _start_window(tracker)
+            except OSError as e:
+                _window_error = e
+                raise
+            _window = tracker
+        return _window
+
+
+def _create_window(tracker: _DeviceWaiters) -> tuple[Any, Any]:
+    """The hidden top-level window whose WM_DEVICECHANGE feeds the tracker, in the
+    calling thread: (user32, its window procedure), the second to be kept alive
+    as long as the window (ctypes frees a callback nobody holds)."""
+    if sys.platform != "win32":
+        raise OSError("WM_DEVICECHANGE is Windows only")
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    lresult = ctypes.c_ssize_t
+    wndproc_type = ctypes.WINFUNCTYPE(lresult, wintypes.HWND, wintypes.UINT,
+                                      wintypes.WPARAM, wintypes.LPARAM)
+    user32.DefWindowProcW.restype = lresult
+    user32.DefWindowProcW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
+                                      wintypes.LPARAM)
+
+    def on_message(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
+        if msg == _WM_DEVICECHANGE:
+            try:
+                for letter in _volume_letters(wparam, lparam):
+                    tracker.changed(letter)
+            except Exception:
+                log.exception("WM_DEVICECHANGE: cannot read the message")  # the loop goes on
+        return int(user32.DefWindowProcW(hwnd, msg, wparam, lparam))
+
+    wndproc = wndproc_type(on_message)
+
+    class WndClassExW(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.UINT), ("style", wintypes.UINT),
+                    ("lpfnWndProc", wndproc_type), ("cbClsExtra", ctypes.c_int),
+                    ("cbWndExtra", ctypes.c_int), ("hInstance", wintypes.HINSTANCE),
+                    ("hIcon", wintypes.HICON), ("hCursor", wintypes.HANDLE),
+                    ("hbrBackground", wintypes.HBRUSH), ("lpszMenuName", wintypes.LPCWSTR),
+                    ("lpszClassName", wintypes.LPCWSTR), ("hIconSm", wintypes.HICON)]
+
+    k = cast(ctypes.CDLL, kernel32)
+    k.GetModuleHandleW.restype = wintypes.HMODULE
+    k.GetModuleHandleW.argtypes = (wintypes.LPCWSTR,)
+    instance = k.GetModuleHandleW(None)
+    name = f"SpinemaDriveEvents{os.getpid()}"
+    cls = WndClassExW(cbSize=ctypes.sizeof(WndClassExW), lpfnWndProc=wndproc,
+                      hInstance=instance, lpszClassName=name)
+    user32.RegisterClassExW.restype = wintypes.ATOM
+    user32.RegisterClassExW.argtypes = (ctypes.POINTER(WndClassExW),)
+    if not user32.RegisterClassExW(ctypes.byref(cls)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    user32.CreateWindowExW.restype = wintypes.HWND
+    user32.CreateWindowExW.argtypes = (
+        wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HWND, wintypes.HMENU,
+        wintypes.HINSTANCE, wintypes.LPVOID)
+    # top-level (no parent), never shown: broadcasts reach it, the user does not see it
+    hwnd = user32.CreateWindowExW(0, name, name, 0, 0, 0, 0, 0, None, None, instance, None)
+    if not hwnd:
+        raise ctypes.WinError(ctypes.get_last_error())
+    _window_handles[id(tracker)] = hwnd
+    return user32, wndproc
+
+
+def _message_loop(user32: Any) -> None:  # noqa: ANN401  a ctypes library
+    """Dispatch the thread's messages (the window procedure runs from here) for
+    as long as the program lives; raises if the loop ends."""
+    if sys.platform != "win32":
+        raise OSError("WM_DEVICECHANGE is Windows only")
+    msg = wintypes.MSG()
+    user32.GetMessageW.argtypes = (ctypes.POINTER(wintypes.MSG), wintypes.HWND,
+                                   wintypes.UINT, wintypes.UINT)
+    while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+        user32.TranslateMessage(ctypes.byref(msg))
+        user32.DispatchMessageW(ctypes.byref(msg))
+    raise OSError("the message loop ended")
+
+
+def _start_window(tracker: _DeviceWaiters) -> None:
+    """Create the hidden window in a thread of its own and run its message loop
+    there, handing each volume message to the tracker. Returns once the window
+    exists."""
+    if sys.platform != "win32":
+        raise OSError("WM_DEVICECHANGE is Windows only")
+    ready = threading.Event()
+    failure: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            user32, wndproc = _create_window(tracker)
+            ready.set()
+            _message_loop(user32)
+            del wndproc                 # held until here: the window's procedure
+        except BaseException as e:  # noqa: BLE001  reported to the caller below, or to the waiters
+            if ready.is_set():
+                tracker.failed(e)
+            else:
+                failure.append(e)
+                ready.set()
+
+    threading.Thread(target=run, name="WM_DEVICECHANGE", daemon=True).start()
+    if not ready.wait(15) or failure:
+        why = failure[0] if failure else "no answer in time"
+        raise OSError(f"cannot watch the drives (WM_DEVICECHANGE): {why}")
+
+
 def drive_events(device: str, stop: threading.Event) -> DriveEvents:
     """How watch_drive() learns that the drive changed (#294): events on macOS
-    (DiskArbitration) and on Linux (udev, #292), a few seconds' sleep on Windows
-    until #293, and on Linux where no event would come, which the log says."""
+    (DiskArbitration), on Linux (udev, #292) and on Windows (WM_DEVICECHANGE,
+    #293); a few seconds' sleep where no event would come, which the log says."""
     if MACOS:
         return _MacEvents(device, stop)
-    if LINUX:
-        try:
+    try:
+        if LINUX:
             return _LinuxEvents(device, stop)
-        except OSError as e:
-            log.info("%s: no drive events (%s): asking the drive every %d s", device, e,
-                     POLL_SECONDS)
+        if WINDOWS:
+            return _WindowsEvents(device, stop)
+    except OSError as e:
+        log.info("%s: no drive events (%s): asking the drive every %d s", device, e,
+                 POLL_SECONDS)
     return _PollEvents(stop)
 
 
