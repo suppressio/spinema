@@ -389,9 +389,9 @@ def run_2d(disc: Disc, items: list[PlayItem], starts: list[float], first: int, s
             if remux.broken:
                 break
     finally:
+        # not sys.stdout.close(): the exit below needs its file descriptor
         with contextlib.suppress(BrokenPipeError):
             out.flush()
-            sys.stdout.close()
 
 
 def run_3d(disc: Disc, items: list[PlayItem], starts: list[float], first: int, start: float,
@@ -435,8 +435,6 @@ def run_3d(disc: Disc, items: list[PlayItem], starts: list[float], first: int, s
         video.close()
         if tap:
             tap.close(abort=video.broken)
-        with contextlib.suppress(BrokenPipeError):
-            sys.stdout.close()
 
 
 def main() -> None:
@@ -470,7 +468,13 @@ def main() -> None:
 
 if __name__ == "__main__":
     os.environ.setdefault("PYTHONUNBUFFERED", "1")
-    with contextlib.suppress(BrokenPipeError):
-        main()
-    # the consumer may be gone (seek, stop): keep Python quiet when it flushes stdout at exit
-    os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    try:
+        with contextlib.suppress(BrokenPipeError):
+            main()
+    finally:
+        # the consumer may be gone (seek, stop): keep Python quiet when it flushes
+        # stdout at exit. In a finally, so that an exit code main() raises (a read
+        # error on the disc) does not skip it; sys.stdout is never closed above:
+        # it used to be, and then this raised ValueError, exit code 1 and a
+        # Traceback for every pipeline that reached its end (#273)
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
