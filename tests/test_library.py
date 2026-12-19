@@ -830,12 +830,14 @@ def test_the_last_error_line_of_a_section() -> None:
          "01:09:10 into the title): giving up, the title ends here"),
     ])
     assert cause is not None and cause.endswith("giving up, the title ends here")
-    # a stage that was killed leaves warnings only: nothing to quote
+    # a stage that was killed leaves what playback went on from: nothing to quote
+    # (the last two lines are what ffmpeg says of a damaged disc while it plays on)
     warnings_only = [
         ("[in#0/mpegts @ 0x1] Could not find codec parameters for stream 0 (Video: h264, none): "
-        "unspecified size"),
+         "unspecified size"),
         ("Consider increasing the value for the 'analyzeduration' (2000000) and 'probesize' "
-        "(10000000) options"),
+         "(10000000) options"),
+        "[h264 @ 0x2] Invalid NAL unit size.",
         "[h264 @ 0x2] corrupt decoded frame",
     ]
     assert library.last_error_line(warnings_only) is None

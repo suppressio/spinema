@@ -315,10 +315,10 @@ def test_only_ffmpeg_saying_so_counts_as_an_encoder_that_could_not_open() -> Non
     assert pipeline.encoder_could_not_open([
         "[h264_nvenc @ 0x55e8] No capable devices found",
         ("[vost#0:0/h264_nvenc @ 0x55e8] [enc:h264_nvenc @ 0x55e8] Error while opening encoder - "
-        "maybe incorrect parameters such as bit_rate, rate, width or height.")])
+         "maybe incorrect parameters such as bit_rate, rate, width or height.")])
     assert pipeline.encoder_could_not_open([
         ("[vost#0:0/libx264 @ 0x55e8] Error while opening encoder for output stream #0:0 -- "
-        "maybe incorrect parameters such as bit_rate, rate, width or height")])   # ffmpeg 6.x
+         "maybe incorrect parameters such as bit_rate, rate, width or height")])   # ffmpeg 6.x
     assert not pipeline.encoder_could_not_open([
         "[vost#0:0/libx264 @ 0x55e8] [enc:libx264 @ 0x55e8] Could not open encoder before EOF"])
     assert not pipeline.encoder_could_not_open([])

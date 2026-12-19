@@ -131,8 +131,10 @@ def clock_time(seconds: float) -> str:
 
 # what a failed pipeline's warning quotes as the cause: the last line of the
 # pipeline log's section that looks like an error (#273: the warning used to send
-# the person to the log for everything) ...
-_ERROR_LINE = re.compile(r"error|failed|cannot|can't|unable|no capable|invalid|denied|"
+# the person to the log for everything). Not "invalid": ffmpeg says it about the
+# stream's content on a damaged disc ("Invalid NAL unit size"), which playback
+# goes on from ...
+_ERROR_LINE = re.compile(r"error|failed|cannot|can't|unable|no capable|denied|"
                          r"out of memory", re.IGNORECASE)
 # ... except the lines in which ffmpeg's own machinery only passes a failure on:
 # its filter graphs and output streams ([vf#0:0 @ ...], [vost#0:0/h264_nvenc @ ...],
