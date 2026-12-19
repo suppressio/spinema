@@ -802,6 +802,28 @@ Il disco di un lettore non è un dispositivo finché non è dentro: macOS crea `
 Il controllo si sveglia su questi eventi e poi chiede una volta `drive_status()`, che legge quanto hanno detto gli eventi; un evento è creduto subito (`gone_after = 1`), mentre con un timer servono due risposte «nessun disco» di fila. Ogni disco inserito fa salire di uno `media_generation()`, quindi uno scambio senza un «via» in mezzo si vede.
 
 
+## Eventi del lettore su Linux: udev
+
+> Registrato il 2026-12-20 per [#292](https://github.com/suppressio/spinema/issues/292) su un PC Debian testing (RICK) con tre lettori ottici (`/dev/sr0`-`sr2`), udev di systemd. Il percorso degli eventi qui sotto è letto dalla documentazione del kernel e di libudev e verificato con dei finti nei test unitari; un disco inserito o tolto a mano mentre Spinema era in attesa **non** è stato provato in questa sessione.
+
+Su Linux il controllo chiedeva a ogni lettore il suo stato ogni 3 s (`CDROM_DRIVE_STATUS`). Ora resta in attesa di udev e interroga il lettore una volta per evento, come fa macOS con DiskArbitration.
+
+| Osservato / su cui si basa | Si basa su |
+|---|---|
+| Il kernel controlla da solo se in un lettore rimovibile c'è un disco e manda un uevent `change` con `DISK_MEDIA_CHANGE=1` quando ne trova uno inserito o tolto. Ogni quanto: `events_poll_msecs` del lettore o, se vale `-1`, `events_dfl_poll_msecs` del modulo block. Su RICK: `-1` per ogni lettore, predefinito `2000` ms, `events` = `media_change eject_request` | valori: verificato (`/sys/class/block/srN/`, `/sys/module/block/parameters/`); l'uevent: documentazione del kernel (`block/disk-events.c`), non osservato qui |
+| Con il controllo a `0` il kernel non guarda da solo, quindi per un disco inserito a mano non arriverebbe alcun evento: `drive_events()` tiene allora il timer da 3 s e lo scrive nel log | dedotto da quanto sopra |
+| Il demone di udev ripassa ogni evento del kernel, dopo le sue regole, sulla sorgente netlink `udev`; `libudev` lo legge (`udev_monitor_new_from_netlink`, filtro sul sottosistema `block`, il descrittore del monitor in `select`). libudev è chiamata tramite `ctypes`: `libudev.so.1` c'è su ogni sistema con udev, `pyudev` sarebbe un pacchetto in più per gli utenti | API di libudev (`libudev(3)`); il thread di lettura verificato con una finta libudev su una pipe |
+| Nessun demone udev (nessun `/run/udev/control`, come in un container), nessuna `libudev.so.1`, o controllo spento: il log dice quale, e il controllo interroga il lettore ogni 3 s come prima | test unitari |
+| Il thread di lettura che muore più tardi (un errore da libudev): ogni controllo viene svegliato e da lì interroga ogni 3 s, con due risposte "nessun disco" per un'espulsione | test unitario |
+
+Un evento viene creduto subito (`gone_after = 1`). Un lettore che risponde "non pronto" (un disco che prende giri dopo l'evento, #282) viene interrogato di nuovo dopo 3 s: nessun evento dice quando è pronto.
+
+### Lacune
+
+- Un vero inserimento, un'espulsione, l'espulsione dal menu del vassoio e uno scambio con Spinema in esecuzione: per una persona su hardware reale (elenco nella PR).
+- Le distribuzioni che lasciano `events_dfl_poll_msecs` a `0` senza una regola udev che lo imposti per lettore tornano al timer: quali lo facciano non è stato verificato.
+
+
 ## Librerie dei dischi su macOS: MakeMKV, Homebrew, dispositivo raw
 
 > Registrato il 2026-12-13 per [#295](https://github.com/suppressio/spinema/issues/295) sulla macchina virtuale `macos-sonoma` (macOS 14.8.9, Intel, Python 3.9 dei Command Line Tools), con MakeMKV 2.1.0 per macOS e un DVD virtuale.

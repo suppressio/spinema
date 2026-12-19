@@ -802,6 +802,28 @@ A drive's disc is not a device until it is in: macOS creates `/dev/diskN` when a
 The watcher wakes on these events and then asks `drive_status()` once, which reads what the events said; an event is believed at once (`gone_after = 1`), where a timer needs two "no disc" answers in a row. Each disc put in counts one more `media_generation()`, so a swap with no "gone" between is seen.
 
 
+## Linux drive events: udev
+
+> Recorded on 2026-12-20 for [#292](https://github.com/suppressio/spinema/issues/292) on a Debian testing PC (RICK) with three optical drives (`/dev/sr0`-`sr2`), udev from systemd. The event path below is read from the kernel and libudev documentation and checked against fakes in the unit tests; a disc put in or taken out by hand while Spinema waited was **not** run in this session.
+
+On Linux the watcher used to ask every drive for its state every 3 s (`CDROM_DRIVE_STATUS`). It now sleeps on udev instead and asks the drive once per event, as macOS does with DiskArbitration.
+
+| Observed / relied on | Rests on |
+|---|---|
+| The kernel checks a removable drive for a disc by itself and sends a `change` uevent with `DISK_MEDIA_CHANGE=1` when it finds one put in or taken out. How often: the drive's `events_poll_msecs`, or when that is `-1` the block module's `events_dfl_poll_msecs`. On RICK: `-1` for each drive, default `2000` ms, `events` = `media_change eject_request` | values: verified (`/sys/class/block/srN/`, `/sys/module/block/parameters/`); the uevent: kernel documentation (`block/disk-events.c`), not observed here |
+| With polling at `0` the kernel does not look by itself, so no event would come for a disc put in by hand: `drive_events()` then keeps the 3 s timer and logs why | inferred from the above |
+| udev's daemon passes each kernel event on, after its rules, on the `udev` netlink source; `libudev` reads it (`udev_monitor_new_from_netlink`, filter on subsystem `block`, the monitor's file descriptor in `select`). libudev is called through `ctypes`: `libudev.so.1` is part of every system with udev, `pyudev` would be one more package for users | libudev API (`libudev(3)`); the reader thread checked with a fake libudev over a pipe |
+| No udev daemon (no `/run/udev/control`, as in a container), no `libudev.so.1`, or polling off: the log says which, and the watcher asks the drive every 3 s as before | unit tests |
+| The reader thread dying later (an error from libudev): every watcher is woken, and from then on asks every 3 s, with two "no disc" answers for an eject | unit test |
+
+An event is believed at once (`gone_after = 1`). A drive that answers "not ready" (a disc spinning up after the event, #282) is asked again after 3 s: no event says when it is ready.
+
+### Gaps
+
+- A real insert, eject, tray-menu eject and swap with Spinema running: for a person on real hardware (checklist in the PR).
+- Distributions that leave `events_dfl_poll_msecs` at `0` with no udev rule setting it per drive fall back to the timer: which distributions do so was not surveyed.
+
+
 ## macOS disc libraries: MakeMKV, Homebrew, raw device
 
 > Recorded on 2026-12-13 for [#295](https://github.com/suppressio/spinema/issues/295) on the `macos-sonoma` virtual machine (macOS 14.8.9, Intel, Python 3.9 from the Command Line Tools), with MakeMKV 2.1.0 for macOS and a virtual DVD.
