@@ -22,7 +22,7 @@ Le impostazioni predefinite funzionano: questa pagina serve solo se vuoi cambiar
 | [Copie a bitrate ridotto in `Light/`](#rete-e-qualità) | `LIGHT=on\|off` | `--light` / `--no-light` | attive |
 | [Copie a bitrate alto in `Heavy/`](#rete-e-qualità) | `HEAVY=on\|off` | `--heavy` / `--no-heavy` | disattive |
 | [Animazione di caricamento](#animazione-di-caricamento-dopo-un-salto-o-allinizio) | `LOADER` | `--loader retrowave\|simple\|none\|video.mp4`, `--loader-3d video.mp4` | `retrowave` |
-| [Encoder video](#encoder-video) | `ENCODER` | `--encoder auto\|nvenc\|vaapi\|x264` | `auto` (NVENC, poi VAAPI, poi x264) |
+| [Encoder video](#encoder-video) | `ENCODER` | `--encoder auto\|nvenc\|vaapi\|x264\|videotoolbox` | `auto` (NVENC, poi VAAPI, poi x264; x264 su macOS) |
 | [Condivisione via Samba, DLNA, o entrambe](#dlnaupnp-invece-di-samba) | `SHARE` | `--share samba\|dlna\|both` | `samba` |
 | [Porta DLNA/HTTP](#dlnaupnp-invece-di-samba) | `HTTP_PORT` | `--http-port` | `8201` |
 | [Accesso alla condivisione: ospite o password](#accesso-alla-condivisione-ospite-o-password) | `SMB_ACCESS`, `SMB_PASSWORD` | `install.sh --share-access`, `sudo spinema-share` | ospite |
@@ -186,6 +186,8 @@ L'encode di prova è minuscolo, 256×256: un encoder che lo passa può comunque 
 Blu-ray/ITA - Movie.ts: ffmpeg could not open the encoder h264_nvenc: restarting the pipeline with x264, which this run keeps using (no GPU attempt at every seek): [h264_nvenc @ 0x55e8] No capable devices found
 ```
 Riavvia spinema per riprovare la GPU.
+
+**macOS.** Lì `--encoder auto` sceglie x264, senza encode di prova. `--encoder videotoolbox` usa invece `h264_videotoolbox` di Apple, dopo lo stesso encode di prova, al bitrate previsto con lo stesso tetto (`-b:v`, `-maxrate`), più `-constant_bit_rate 1` su Apple Silicon, gli unici Mac in cui VideoToolbox ha una modalità a bitrate costante. È accettato solo su macOS, e il log avvisa che non è provato: **`h264_videotoolbox` non è mai stato eseguito su un Mac reale**. La macchina virtuale macOS 14 su cui si sviluppa Spinema ha solo l'encoder H.264 software di Apple e nessuno hardware (`VTCopyVideoEncoderList`, verificato il 2026-12-19). Un encoder che supera il bitrate del file farebbe arrivare i salti al momento sbagliato, per questo `auto` non lo sceglie. La verifica su hardware Apple reale è [#308](https://github.com/suppressio/spinema/issues/308); dopo, `auto` potrà provare VideoToolbox per primo.
 
 Docker: `ENCODER` in `.env`, più il file compose aggiuntivo giusto per raggiungere la GPU — `docker-compose.nvidia.yml` per NVENC, `docker-compose.vaapi.yml` per VAAPI (vedi [INSTALLATION.it.md](INSTALLATION.it.md#docker)).
 
