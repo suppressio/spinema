@@ -45,6 +45,7 @@ from dlna import Dlna
 from langs import lang_list
 from library import HEAVY_DIR, LIGHT_DIR, MULTI_AUDIO_DIR, Library, Shelf
 from osplatform import (
+    POLL_SECONDS,
     DriveEvents,
     DriveStatus,
     default_program_log,
@@ -159,7 +160,9 @@ def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
     asks it once. An eject is as many "no disc" answers in a row as the events ask
     for (two when they are a timer), or (#282) a new media generation: a swap with
     the tray open for a second or two gives one "no disc" at most, then "not
-    ready" while the new disc spins up, but the OS still counts it."""
+    ready" while the new disc spins up, but the OS still counts it. A drive that
+    answered "not ready" is asked again a few seconds later: no event says when
+    the disc is ready."""
     status_file.report(device, DriveReport("empty"))
     events = drive_events(device, stop)
     try:
@@ -231,10 +234,17 @@ def _watch_drive_changes(device: str, library: Shelf, audio_langs: list[str] | N
                 status_file.report(device, ready_report(found))
         elif status == DriveStatus.UNKNOWN:
             log.debug("%s: drive status %s, ignored", device, status)
-        # an event wakes it for a change; the only thing it must do by itself is
-        # another attempt at a disc that failed to open, once RETRY_AFTER is over
+        # an event wakes it for a change; what it must do by itself is another
+        # attempt at a disc that failed to open, once RETRY_AFTER is over, and
+        # asking again a drive that answered "not ready" (#282): a disc just put
+        # in spins up after the event, and nothing says when it is ready
         retrying = state == "failed" and attempts < OPEN_ATTEMPTS
-        events.wait(max(0.0, retry_at - time.monotonic()) if retrying else None)
+        timeout: float | None = None
+        if retrying:
+            timeout = max(0.0, retry_at - time.monotonic())
+        elif status == DriveStatus.UNKNOWN:
+            timeout = POLL_SECONDS
+        events.wait(timeout)
 
 
 def status_heartbeat(status_file: StatusFile, stop: threading.Event) -> None:
