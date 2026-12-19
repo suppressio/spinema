@@ -23,6 +23,7 @@ import dvd
 import lookup
 import osplatform
 import sources
+import title_choice
 from bdmv import AudioStream, Clip, PlayItem, m2ts_seek, ssif_seek
 from bluray import DiscInfo, Title
 from builders import (
@@ -626,6 +627,35 @@ def test_bluray_all_on_malformed_mpls(monkeypatch: pytest.MonkeyPatch, tmp_path:
     assert f"{iso}: playlist 00003 skipped: not an MPLS file" in caplog.text
     assert malformed_reads == 1
     assert disc.closed
+
+
+def test_playlist_titles_are_the_bluray_candidates(
+        monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """#305: the Blu-ray adapter of title_choice.choose_titles(): one candidate per
+    playlist libbluray lists, by number, its segments its play items keyed by (clip,
+    in time, out time). A playlist whose MPLS cannot be parsed is left out, logged,
+    as all_on() does (#63)."""
+    disc = FakeBluray()
+    candidates = sources.playlist_titles(disc, "/x/Tron.iso")  # type: ignore[arg-type]
+    assert [(c.number, c.duration, [(s.key, s.duration) for s in c.segments])
+            for c in candidates] == [
+        ("00070", 7200.0, [(("00131", 45_000, 45_000 * 3601), 3600.0),
+                            (("00133", 90_000, 90_000 + 45_000 * 3599), 3599.0)]),
+        ("00080", 7300.0, [(("00200", 0, 45_000 * 7300), 7300.0)])]
+    # they are candidate titles as they are: the shared function takes them (what it
+    # picks from a disc is test_title_comparison.py's subject)
+    assert title_choice.choose_titles(candidates)
+
+    read_file = FakeBluray.read_file
+
+    def read(self: FakeBluray, path: str) -> bytes:
+        return b"not MPLS" if path.endswith("00080.mpls") else read_file(self, path)
+
+    monkeypatch.setattr(FakeBluray, "read_file", read)
+    caplog.set_level(logging.WARNING, logger="bd3d_fs")
+    kept = sources.playlist_titles(disc, "/x/Tron.iso")  # type: ignore[arg-type]
+    assert [c.number for c in kept] == ["00070"]
+    assert "/x/Tron.iso: playlist 00080 skipped: not an MPLS file" in caplog.text
 
 
 def test_bluray_all_on_only_play_all_playlists(

@@ -41,6 +41,7 @@ from typing import Any, ClassVar, Protocol, Self, cast, override
 import bluray
 import dvd
 import lookup
+import title_choice
 from bdmv import Clip, PlayItem, m2ts_seek, parse_clpi, parse_mpls, ssif_seek
 from langs import lang as to_lang
 from lookup import Outcome
@@ -780,6 +781,40 @@ def _play_all_order(titles: list[bluray.Title], items_by_playlist: dict[str, lis
         if len(matches) == len(wanted) and set(matches) == wanted:
             return [by_sig[c] for c in matches]
     return None
+
+
+@dataclass(frozen=True)
+class PlaylistTitle:
+    """A Blu-ray playlist as title_choice.choose_titles() sees it (#181): its
+    segments are its play items, keyed by (clip, in time, out time). Made by
+    playlist_titles(); all_on() keeps its own rules until #306."""
+    playlist: str
+    duration: float
+    items: list[PlayItem]
+
+    @property
+    def number(self) -> str:
+        return self.playlist
+
+    @property
+    def segments(self) -> list[title_choice.Segment]:
+        return [title_choice.Segment((it.clip, it.in_time, it.out_time), it.duration)
+                for it in self.items]
+
+
+def playlist_titles(disc: bluray.Disc, path: str) -> list[PlaylistTitle]:
+    """Every playlist libbluray lists, by number, with its play items: the
+    candidates of title_choice.choose_titles() on a Blu-ray. A playlist whose MPLS
+    cannot be parsed is skipped and logged, as all_on() does (#63)."""
+    found: list[PlaylistTitle] = []
+    for t in sorted(disc.titles(), key=lambda t: t.playlist):
+        try:
+            items = parse_mpls(disc.read_file(f"BDMV/PLAYLIST/{t.playlist}.mpls"))
+        except Exception as e:  # noqa: BLE001 — #65: malformed MPLS, as in all_on()
+            log.warning("%s: playlist %s skipped: %s", path, t.playlist, e)
+            continue
+        found.append(PlaylistTitle(t.playlist, t.duration, items))
+    return found
 
 
 def _movie_title(path: str, disc: bluray.Disc, info: bluray.DiscInfo,
