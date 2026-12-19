@@ -9,6 +9,7 @@ therefore maps 1:1 onto FileEntry.read(offset, size), exactly like a FUSE
 read (fuse_fs.py) — the player's jump restarts the pipeline from there, the
 same way in both.
 """
+import errno
 import html
 import logging
 import re
@@ -123,6 +124,12 @@ class TreeHttpHandler(BaseHTTPRequestHandler):
                 offset += len(data)
         except (BrokenPipeError, ConnectionResetError):
             pass  # the player closed the connection (stopped, or jumped elsewhere)
+        except OSError as err:
+            # a pipeline that failed: its reads are EIO then (library.Generator.read),
+            # said with their cause when it happened, so not again here, as in
+            # fuse_fs. The response ends where the read failed: the player's error.
+            if err.errno != errno.EIO:
+                log.warning("%s: read at %d failed: %s", entry.path, offset, err)
 
 
 class TreeHttpServer(ThreadingHTTPServer):

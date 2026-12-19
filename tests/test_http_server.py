@@ -3,6 +3,8 @@ same TreeHttpServer dlna.py and bd3d_fs.py start) exercised with real HTTP
 requests: a byte Range maps straight onto FileEntry.read(), as it does
 through FUSE."""
 import contextlib
+import errno
+import logging
 import threading
 from collections.abc import Iterator
 from http.client import HTTPConnection, IncompleteRead
@@ -166,6 +168,39 @@ def test_an_ejected_file_ends_the_response_without_reading_again(
         resp.read()
     conn.close()
     assert reads == [0]             # one chunk, then no read of the gone file
+
+
+@pytest.mark.parametrize(("code", "logged"), [(errno.EIO, False), (errno.EACCES, True)])
+def test_a_failing_read_ends_the_response(
+        server: tuple[TreeHttpServer, Tree], monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture, capfd: pytest.CaptureFixture[str], code: int,
+        logged: bool) -> None:
+    """A pipeline that died makes the reads EIO (library.py, #273): the response
+    ends there, which the player shows as an error, with no traceback per read
+    in the log; EIO was already explained when the pipeline failed, any other
+    error is logged as fuse_fs logs it."""
+    monkeypatch.setattr(http_server, "CHUNK", 1000)     # 10 chunks for the 10 kB movie
+    caplog.set_level(logging.WARNING, logger="http_server")
+    srv, tree = server
+    movie = tree.lookup("Blu-ray/movie.ts")
+    assert movie is not None and not isinstance(movie, Folder)
+    original = movie.read
+
+    def read(offset: int, size: int) -> bytes:
+        if offset >= 5000:
+            raise OSError(code, f"Blu-ray/movie.ts: read at {offset}")
+        return original(offset, size)
+
+    movie.read = read  # type: ignore[method-assign]
+    conn = HTTPConnection("127.0.0.1", srv.server_address[1])
+    conn.request("GET", "/Blu-ray/movie.ts")
+    resp = conn.getresponse()
+    assert resp.read(5000) == bytes(i % 256 for i in range(5000))
+    with pytest.raises(IncompleteRead):
+        resp.read()
+    conn.close()
+    assert "Traceback" not in capfd.readouterr().err
+    assert ("Blu-ray/movie.ts: read at 5000 failed" in caplog.text) is logged
 
 
 def test_a_read_names_the_client(server: tuple[TreeHttpServer, Tree]) -> None:
