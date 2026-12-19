@@ -251,3 +251,35 @@ def test_uninstaller_removes_a_script_install(tmp_path: Path) -> None:
     removed = next(line for line in sudo.splitlines() if line.startswith("rm "))
     assert "/opt/spinema " in f"{removed} " and "/opt/bluray3d-xr" in removed
     assert "apt remove" not in out
+
+
+# --- macOS (#101) ---------------------------------------------------------------
+
+MACOS_INSTALL = ROOT / "scripts/install-macos.sh"
+
+
+def test_macos_installer_builds_the_edge264_commit_pinned_in_install_sh() -> None:
+    script = MACOS_INSTALL.read_text(encoding="utf-8")
+    pinned = INSTALL.split("EDGE264_COMMIT=", 1)[1].split("\n", 1)[0].strip()
+    assert pinned not in script         # read from install.sh, not a third copy
+    assert "scripts/install.sh" in script and "EDGE264_COMMIT" in script
+    assert "CC=clang" in script         # the Command Line Tools' clang, as checked in #98
+
+
+def test_macos_installer_packages_and_what_it_leaves_out() -> None:
+    script = MACOS_INSTALL.read_text(encoding="utf-8")
+    formulae = script.split("formulae=(", 1)[1].split(")", 1)[0].split()
+    assert set(formulae) == {"ffmpeg", "libbluray", "libaacs", "libbdplus", "libdvdread",
+                             "libdvdcss", "python@3.12", "git"}
+    assert "--cask macfuse" in script
+    run = script.split('step "4/4', 1)[0]           # what it runs; then what it prints
+    for absent in ("sudo ", "docker", "LaunchAgents", "launchctl", "pip install"):
+        assert absent not in run, absent           # no root, no Docker, no autostart, no pip
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="checks the refusal elsewhere")
+def test_macos_installer_refuses_another_system() -> None:
+    done = subprocess.run(["bash", str(MACOS_INSTALL)], capture_output=True, text=True,
+                          check=False)
+    assert done.returncode == 1
+    assert "macOS only" in done.stdout + done.stderr
