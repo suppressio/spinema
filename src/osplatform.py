@@ -19,6 +19,7 @@ import glob
 import logging
 import os
 import re
+import select
 import stat
 import string
 import struct
@@ -313,7 +314,8 @@ class DriveEvents(Protocol):
     """What wakes watch_drive(): wait() returns when the drive may have changed
     (or `stop` was set), and the watcher then asks drive_status() once. A timeout
     is for what the watcher itself has to do later (retrying a disc that failed
-    to open), not for looking at the drive: None waits for an event."""
+    to open, asking again a drive that answered "not ready"), not for its usual
+    looks at the drive: None waits for an event."""
     gone_after: int      # "no disc" answers in a row that mean an eject
 
     def wait(self, timeout: float | None = None) -> None: ...
@@ -322,9 +324,11 @@ class DriveEvents(Protocol):
 
 
 class _PollEvents:
-    """No events (Linux and Windows until #292 and #293): ask every few seconds.
-    The drive can answer "no disc" for a moment when it only spins up, so an
-    eject is two such answers in a row."""
+    """No events (Windows until #293; on Linux where none would come: no libudev,
+    no udev daemon as in a container, or a kernel that does not check the drive
+    by itself, each named in the log): ask every few seconds. The drive can
+    answer "no disc" for a moment when it only spins up, so an eject is two such
+    answers in a row."""
     gone_after = 2
 
     def __init__(self, stop: threading.Event) -> None:
@@ -449,6 +453,17 @@ class _OpticalDisks:
         with self._lock:
             return len(self._subscribers)
 
+    def failed(self, why: BaseException) -> None:
+        """The reader thread died after the start: no event will come any more.
+        Every waiter is woken, and from then on waits on the timer (_LinuxEvents)."""
+        log.warning("udev: drive events stopped (%s): asking the drives every %d s",
+                    why, POLL_SECONDS)
+        with self._lock:
+            self.broken = True
+            wake = [event for _, event in self._subscribers]
+        for event in wake:
+            event.set()
+
 
 _CF_UTF8 = 0x08000100
 _DA_KEYS = ("DAMediaKind", "DAMediaWhole", "DAMediaBSDName", "DADevicePath")
@@ -538,9 +553,12 @@ def _start_disk_arbitration(tracker: _OpticalDisks) -> None:
             ready.set()
             while True:                 # callbacks and session live as long as the program
                 cf.CFRunLoopRunInMode(mode, 3600.0, 0)
-        except BaseException as e:  # noqa: BLE001  reported to the caller below
-            failure.append(e)
-            ready.set()
+        except BaseException as e:  # noqa: BLE001  reported to the caller below, or to the waiters
+            if ready.is_set():
+                tracker.failed(e)
+            else:
+                failure.append(e)
+                ready.set()
 
     threading.Thread(target=run, name="DiskArbitration", daemon=True).start()
     if not ready.wait(15) or failure:
@@ -663,11 +681,221 @@ class _MacEvents:
         self._tracker.unsubscribe(self._device, self._changed)
 
 
+# Linux: udev passes on what the kernel says about block devices. For an
+# optical drive that is a "change" event with DISK_MEDIA_CHANGE=1 whenever
+# the kernel's own check of the drive finds the disc gone or another one in
+# (drivers/scsi/sr.c, block/disk-events.c: docs/RESEARCH.md, "Linux drive
+# events: udev"). udev is read through libudev with ctypes: pyudev would be
+# one more package to install, and libudev.so.1 is on every system that has
+# udev.
+_UDEV_CONTROL = Path("/run/udev/control")     # the daemon's socket: none, no daemon (a container)
+_EVENTS_POLL_MSECS = Path("/sys/module/block/parameters/events_dfl_poll_msecs")
+
+
+def _media_poll_msecs(device: str) -> int:
+    """How often, in ms, the kernel checks the drive for a disc by itself, which
+    is what has a "change" sent when one is put in by hand: the drive's own
+    events_poll_msecs, else the block module's default (the drive's is -1).
+    0 when it never does, or when sysfs cannot be read: the answer that keeps
+    the program working (drive_events() then keeps the timer)."""
+    drive = os.path.basename(os.path.realpath(device))
+    try:
+        own = int(Path(f"/sys/class/block/{drive}/events_poll_msecs").read_text())
+        return int(_EVENTS_POLL_MSECS.read_text()) if own < 0 else own
+    except (OSError, ValueError):
+        return 0
+
+
+class _UdevEvents:
+    """The udev monitor of this process and who waits for a change of which
+    device: fed by its reader thread (changed()); a plain object, so a test can
+    feed it like the DiskArbitration tracker. A drive may be given by any of
+    its names (/dev/cdrom): every path is resolved before it is compared."""
+
+    def __init__(self, realpath: Callable[[str], str] = os.path.realpath) -> None:
+        self._realpath = realpath
+        self._lock = threading.Lock()
+        self._subscribers: list[tuple[str, threading.Event]] = []    # device node -> who waits
+        self.broken = False         # the reader thread died: no event will come any more
+
+    def subscribe(self, key: str, event: threading.Event) -> None:
+        with self._lock:
+            self._subscribers.append((self._realpath(key), event))
+
+    def unsubscribe(self, key: str, event: threading.Event) -> None:
+        node = self._realpath(key)
+        with self._lock:
+            self._subscribers = [(k, e) for k, e in self._subscribers
+                                 if not (k == node and e is event)]
+
+    def changed(self, devnode: str) -> None:
+        """An event for the device at devnode (/dev/sr0): wake whoever waits for it."""
+        node = self._realpath(devnode)
+        with self._lock:
+            wake = [event for key, event in self._subscribers if key == node]
+        for event in wake:
+            event.set()
+
+    def subscribers(self) -> int:
+        with self._lock:
+            return len(self._subscribers)
+
+    def failed(self, why: BaseException) -> None:
+        """The reader thread died after the start: no event will come any more.
+        Every waiter is woken, and from then on waits on the timer (_LinuxEvents)."""
+        log.warning("udev: drive events stopped (%s): asking the drives every %d s",
+                    why, POLL_SECONDS)
+        with self._lock:
+            self.broken = True
+            wake = [event for _, event in self._subscribers]
+        for event in wake:
+            event.set()
+
+
+def _libudev() -> Any:  # noqa: ANN401  a ctypes library
+    """libudev.so.1 with the signatures of what _start_udev() calls."""
+    lib = ctypes.CDLL("libudev.so.1")
+    pointer = ctypes.c_void_p
+    lib.udev_new.restype = pointer
+    lib.udev_monitor_new_from_netlink.restype = pointer
+    lib.udev_monitor_new_from_netlink.argtypes = [pointer, ctypes.c_char_p]
+    lib.udev_monitor_filter_add_match_subsystem_devtype.argtypes = [pointer, ctypes.c_char_p,
+                                                                   ctypes.c_char_p]
+    lib.udev_monitor_enable_receiving.argtypes = [pointer]
+    lib.udev_monitor_get_fd.restype = ctypes.c_int
+    lib.udev_monitor_get_fd.argtypes = [pointer]
+    lib.udev_monitor_receive_device.restype = pointer
+    lib.udev_monitor_receive_device.argtypes = [pointer]
+    lib.udev_device_get_devnode.restype = ctypes.c_char_p
+    lib.udev_device_get_devnode.argtypes = [pointer]
+    lib.udev_device_unref.argtypes = [pointer]
+    return lib
+
+
+def _udev_monitor() -> tuple[Any, Any]:   # a ctypes library and its monitor
+    """libudev and a connected monitor of the block devices' events, on the
+    "udev" source: what udevd sends on once it has processed each one."""
+    lib = _libudev()
+    monitor = lib.udev_monitor_new_from_netlink(lib.udev_new(), b"udev")
+    if not monitor:
+        raise OSError("cannot create the udev monitor")
+    if (lib.udev_monitor_filter_add_match_subsystem_devtype(monitor, b"block", None) < 0
+            or lib.udev_monitor_enable_receiving(monitor) < 0):
+        raise OSError("cannot ask udev for the events of block devices")
+    return lib, monitor
+
+
+def _start_udev(tracker: _UdevEvents) -> None:
+    """Connect a udev monitor for block devices and read it in a thread of its
+    own, handing each event to the tracker. Returns once the monitor receives."""
+    if not _UDEV_CONTROL.exists():
+        raise OSError(f"no udev daemon here (no {_UDEV_CONTROL}: a container?)")
+    ready = threading.Event()
+    failure: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            lib, monitor = _udev_monitor()
+            fd = lib.udev_monitor_get_fd(monitor)
+            ready.set()
+            while True:                 # the monitor lives as long as the program
+                # libudev's socket is non-blocking: udev_monitor_receive_device()
+                # gives nothing until the fd has something to read
+                select.select([fd], [], [])
+                device = lib.udev_monitor_receive_device(monitor)
+                if not device:
+                    continue            # no device in this message: on to the next
+                try:
+                    devnode = lib.udev_device_get_devnode(device)
+                    if devnode:
+                        tracker.changed(devnode.decode("utf-8", "replace"))
+                finally:
+                    lib.udev_device_unref(device)
+        except BaseException as e:  # noqa: BLE001  reported to the caller below, or to the waiters
+            if ready.is_set():
+                tracker.failed(e)
+            else:
+                failure.append(e)
+                ready.set()
+
+    threading.Thread(target=run, name="udev", daemon=True).start()
+    if not ready.wait(15) or failure:
+        why = failure[0] if failure else "no answer in time"
+        raise OSError(f"cannot watch the drives (udev): {why}")
+
+
+_udev: _UdevEvents | None = None
+_udev_error: OSError | None = None
+_udev_lock = threading.Lock()
+
+
+def _udev_events() -> _UdevEvents:
+    """The one tracker of this process, started at first use. A start that failed
+    fails again the same way: no new monitor and thread for every later call
+    (drive_events() keeps the timer instead)."""
+    global _udev, _udev_error  # noqa: PLW0603  one udev monitor per program
+    with _udev_lock:
+        if _udev_error is not None:
+            raise _udev_error
+        if _udev is None:
+            tracker = _UdevEvents()
+            try:
+                _start_udev(tracker)
+            except OSError as e:
+                _udev_error = e
+                raise
+            _udev = tracker
+        return _udev
+
+
+class _LinuxEvents:
+    """Linux: sleeps until udev reports an event for this drive's device node,
+    which the kernel's own check of the drive sends when a disc goes in or
+    out. One answer of "no disc" is the OS saying so: an eject."""
+    gone_after = 1
+
+    def __init__(self, device: str, stop: threading.Event) -> None:
+        if _media_poll_msecs(device) == 0:
+            # a disc put in by hand is then noticed only when something opens the
+            # drive: no event would come for it
+            raise OSError(f"the kernel does not check {device} for a disc by itself")
+        self._device = device
+        self._tracker = _udev_events()
+        self._changed = threading.Event()
+        self._changed.set()             # the first pass looks at once, before any event
+        self._tracker.subscribe(device, self._changed)
+        # setting `stop` must end wait() too: a thread of its own turns one into the other
+        threading.Thread(target=self._wake_on_stop, args=(stop,), name="drive-stop",
+                         daemon=True).start()
+
+    def _wake_on_stop(self, stop: threading.Event) -> None:
+        stop.wait()
+        self._changed.set()
+
+    def wait(self, timeout: float | None = None) -> None:
+        if self._tracker.broken:
+            # no event any more: back to the timer, and to its two answers for an eject
+            self.gone_after = _PollEvents.gone_after
+            timeout = POLL_SECONDS if timeout is None else min(timeout, POLL_SECONDS)
+        self._changed.wait(timeout)
+        self._changed.clear()
+
+    def close(self) -> None:
+        self._tracker.unsubscribe(self._device, self._changed)
+
+
 def drive_events(device: str, stop: threading.Event) -> DriveEvents:
-    """How watch_drive() learns that the drive changed (#294): events on macOS,
-    a few seconds' sleep elsewhere, for now."""
+    """How watch_drive() learns that the drive changed (#294): events on macOS
+    (DiskArbitration) and on Linux (udev, #292), a few seconds' sleep on Windows
+    until #293, and on Linux where no event would come, which the log says."""
     if MACOS:
         return _MacEvents(device, stop)
+    if LINUX:
+        try:
+            return _LinuxEvents(device, stop)
+        except OSError as e:
+            log.info("%s: no drive events (%s): asking the drive every %d s", device, e,
+                     POLL_SECONDS)
     return _PollEvents(stop)
 
 

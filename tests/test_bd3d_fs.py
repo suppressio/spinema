@@ -44,6 +44,16 @@ class FakeStop:
         return False
 
 
+@pytest.fixture
+def fake_stop(monkeypatch: pytest.MonkeyPatch) -> FakeStop:
+    """A stop that advances the fake clock, on a host with no drive events:
+    these tests go through the timer's waits (#292, #294), and udev or
+    DiskArbitration would wait for an event that never comes."""
+    for flag in ("LINUX", "MACOS"):
+        monkeypatch.setattr(osplatform, flag, False)
+    return FakeStop()
+
+
 class RecordingStatus(StatusFile):
     """The status file, also keeping every report in order (#250)."""
 
@@ -103,7 +113,8 @@ def test_log_to_file(tmp_path: Path) -> None:
     assert root.handlers == before
 
 
-def test_watch_drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_watch_drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                     fake_stop: FakeStop) -> None:
     ok, no_disc, tray, busy = (DriveStatus.DISC, DriveStatus.EMPTY, DriveStatus.EMPTY,
                                 DriveStatus.UNKNOWN)
     # 1st disc: 3 failed attempts (retried every RETRY_AFTER = 3 polls), then left alone
@@ -144,7 +155,6 @@ def test_watch_drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(bd3d_fs, "open_disc", open_disc)
     monkeypatch.setattr(bd3d_fs, "RETRY_AFTER", 9)
 
-    fake_stop = FakeStop()
     monkeypatch.setattr(bd3d_fs.time, "monotonic", lambda: fake_stop.now)
     with pytest.raises(NoMoreStatusError):
         bd3d_fs.watch_drive("/dev/sr0", Lib(), None, True, StatusFile(tmp_path / "s.json"),
@@ -158,7 +168,7 @@ def test_watch_drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 def test_watch_drive_does_not_retry_a_definitive_rejection(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-        caplog: pytest.LogCaptureFixture) -> None:
+        caplog: pytest.LogCaptureFixture, fake_stop: FakeStop) -> None:
     # a BD+ disc this program cannot decrypt (#89): one attempt, no retry, even
     # though RETRY_AFTER is already passed at the very next poll; eject/reinsert
     # starts over like any other disc
@@ -197,7 +207,6 @@ def test_watch_drive_does_not_retry_a_definitive_rejection(
     monkeypatch.setattr(bd3d_fs, "open_disc", open_disc)
     monkeypatch.setattr(bd3d_fs, "RETRY_AFTER", 1)   # would be retried almost at once if allowed
 
-    fake_stop = FakeStop()
     monkeypatch.setattr(bd3d_fs.time, "monotonic", lambda: fake_stop.now)
     with caplog.at_level(logging.INFO, logger=bd3d_fs.log.name), \
             pytest.raises(NoMoreStatusError):
@@ -211,7 +220,7 @@ def test_watch_drive_does_not_retry_a_definitive_rejection(
 
 
 def test_watch_drive_reports_to_the_status_file(monkeypatch: pytest.MonkeyPatch,
-                                               tmp_path: Path) -> None:
+                                               tmp_path: Path, fake_stop: FakeStop) -> None:
     """#250: what the tray reads. Empty at start, scanning while a disc is opened,
     then ready with the disc's name, hash and lookup outcome, or error with the
     reason; empty again on eject."""
@@ -248,7 +257,6 @@ def test_watch_drive_reports_to_the_status_file(monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setattr(bd3d_fs, "drive_status", status)
     monkeypatch.setattr(bd3d_fs, "open_disc", open_disc)
     recorder = RecordingStatus(tmp_path / "status.json")
-    fake_stop = FakeStop()
     monkeypatch.setattr(bd3d_fs.time, "monotonic", lambda: fake_stop.now)
     with pytest.raises(NoMoreStatusError):
         bd3d_fs.watch_drive("/dev/sr0", Lib(), None, True, recorder,
@@ -264,7 +272,8 @@ def test_watch_drive_reports_to_the_status_file(monkeypatch: pytest.MonkeyPatch,
     ]
 
 
-def test_watch_drive_sees_a_quick_swap(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_watch_drive_sees_a_quick_swap(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                      fake_stop: FakeStop) -> None:
     """#282: a swap with the tray open 2.6 s gives one "no disc" answer, then "not
     ready" while the new disc spins up: never two "no disc" in a row. The media
     generation the OS keeps moves all the same, and the new disc is opened. Values
@@ -308,7 +317,6 @@ def test_watch_drive_sees_a_quick_swap(monkeypatch: pytest.MonkeyPatch, tmp_path
     monkeypatch.setattr(bd3d_fs, "media_generation", current)
     monkeypatch.setattr(bd3d_fs, "open_disc", open_disc)
     recorder = RecordingStatus(tmp_path / "status.json")
-    fake_stop = FakeStop()
     monkeypatch.setattr(bd3d_fs.time, "monotonic", lambda: fake_stop.now)
     with pytest.raises(NoMoreStatusError):
         bd3d_fs.watch_drive("/dev/sr0", Lib(), None, False, recorder,
@@ -320,7 +328,8 @@ def test_watch_drive_sees_a_quick_swap(monkeypatch: pytest.MonkeyPatch, tmp_path
 
 
 def test_watch_drive_sees_a_swap_while_the_disc_is_opened(monkeypatch: pytest.MonkeyPatch,
-                                                          tmp_path: Path) -> None:
+                                                          tmp_path: Path,
+                                                          fake_stop: FakeStop) -> None:
     """#282, review: a swap while open_disc() still reads the old disc moves the
     generation before it returns; the next poll must still see it as a change."""
     generation = [100]
@@ -359,7 +368,6 @@ def test_watch_drive_sees_a_swap_while_the_disc_is_opened(monkeypatch: pytest.Mo
     monkeypatch.setattr(bd3d_fs, "drive_status", status)
     monkeypatch.setattr(bd3d_fs, "media_generation", current)
     monkeypatch.setattr(bd3d_fs, "open_disc", open_disc)
-    fake_stop = FakeStop()
     monkeypatch.setattr(bd3d_fs.time, "monotonic", lambda: fake_stop.now)
     with pytest.raises(NoMoreStatusError):
         bd3d_fs.watch_drive("/dev/sr0", Lib(), None, False,
@@ -368,7 +376,8 @@ def test_watch_drive_sees_a_swap_while_the_disc_is_opened(monkeypatch: pytest.Mo
     assert events[:3] == ["open Mad Max", "remove", "open The Dark Knight Rises"]
 
 
-def test_watch_drive_reports_a_retry(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_watch_drive_reports_a_retry(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                      fake_stop: FakeStop) -> None:
     """#250: a disc that fails once is reported as an error still being retried,
     then ready once the next attempt opens it."""
     statuses = iter([DriveStatus.DISC] * 3)
@@ -399,7 +408,6 @@ def test_watch_drive_reports_a_retry(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     monkeypatch.setattr(bd3d_fs, "open_disc", open_disc)
     monkeypatch.setattr(bd3d_fs, "RETRY_AFTER", 3)
     recorder = RecordingStatus(tmp_path / "status.json")
-    fake_stop = FakeStop()
     monkeypatch.setattr(bd3d_fs.time, "monotonic", lambda: fake_stop.now)
     with pytest.raises(NoMoreStatusError):
         bd3d_fs.watch_drive("/dev/sr0", cast("Shelf", Lib()), None, False, recorder,
@@ -410,7 +418,7 @@ def test_watch_drive_reports_a_retry(monkeypatch: pytest.MonkeyPatch, tmp_path: 
 
 
 def test_watch_drive_reports_a_disc_the_user_cannot_read(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_stop: FakeStop) -> None:
     """macOS (#295): the disc's device node may be root:operator. The reason is
     reported (it tells what to do) and the next attempt asks again."""
     statuses = iter([DriveStatus.DISC] * 3)
@@ -451,7 +459,6 @@ def test_watch_drive_reports_a_disc_the_user_cannot_read(
     monkeypatch.setattr(bd3d_fs, "disc_path", disc_path)
     monkeypatch.setattr(bd3d_fs, "RETRY_AFTER", 3)
     recorder = RecordingStatus(tmp_path / "status.json")
-    fake_stop = FakeStop()
     monkeypatch.setattr(bd3d_fs.time, "monotonic", lambda: fake_stop.now)
     with pytest.raises(NoMoreStatusError):
         bd3d_fs.watch_drive("IOService:/drive", cast("Shelf", Lib()), None, False, recorder,
@@ -489,7 +496,8 @@ def test_status_heartbeat_until_stopped(tmp_path: Path) -> None:
 @pytest.mark.parametrize("prefixed", [False, True])
 def test_watch_drive_logs_the_device_once(monkeypatch: pytest.MonkeyPatch,
                                           caplog: pytest.LogCaptureFixture,
-                                          prefixed: bool, tmp_path: Path) -> None:
+                                          prefixed: bool, tmp_path: Path,
+                                          fake_stop: FakeStop) -> None:
     device = "/dev/sr0"
     statuses = iter([DriveStatus.DISC])                       # disc ok, then no more polls
 
@@ -518,7 +526,6 @@ def test_watch_drive_logs_the_device_once(monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setattr(bd3d_fs, "drive_status", status)
     monkeypatch.setattr(bd3d_fs, "open_disc", open_disc)
 
-    fake_stop = FakeStop()
     monkeypatch.setattr(bd3d_fs.time, "monotonic", lambda: fake_stop.now)
     with caplog.at_level(logging.INFO, logger=bd3d_fs.log.name), pytest.raises(NoMoreStatusError):
         bd3d_fs.watch_drive(device, Lib(), None, False, StatusFile(tmp_path / "s.json"),
@@ -1242,3 +1249,82 @@ def test_watch_drive_retries_a_failed_disc_with_events_too(
     assert fake.timeouts[0] == pytest.approx(30.0)  # waiting for the retry, not forever
     assert fake.timeouts[1] is None                 # loaded: only events wake it now
     assert paths.count("DRIVE") == 2                # the path is asked once per attempt
+
+
+def test_watch_drive_asks_a_busy_drive_again_with_events(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#292: with events no timer looks at the drive, and no event says when a
+    disc that was just put in has spun up: at the event the drive answers "not
+    ready" (#282). The wait that follows must be short, or the disc never
+    appears."""
+    statuses = iter([DriveStatus.UNKNOWN, DriveStatus.UNKNOWN, DriveStatus.DISC,
+                     DriveStatus.EMPTY])
+    stop = threading.Event()
+    fake = FakeEvents(stop, waits=4)
+    events: list[str] = []
+
+    class Lib:
+        def add(self, source: Source) -> list[FileEntry]:
+            events.append("add")
+            return []
+
+        def remove(self, entries: Sequence[FileEntry]) -> None:
+            events.append("remove")
+
+    def status(device: str) -> DriveStatus:
+        return next(statuses)
+
+    def open_disc(path: str, langs: list[str] | None, *,
+                  lookup_enabled: bool = False) -> list[Source]:
+        return [DiscSource(str(tmp_path / "d"))]
+
+    def drive_events(device: str, s: threading.Event) -> FakeEvents:
+        return fake
+
+    monkeypatch.setattr(bd3d_fs, "drive_status", status)
+    monkeypatch.setattr(bd3d_fs, "open_disc", open_disc)
+    monkeypatch.setattr(bd3d_fs, "drive_events", drive_events)
+    bd3d_fs.watch_drive("DRIVE", Lib(), None, False, StatusFile(tmp_path / "s.json"), stop)
+    assert events == ["add", "remove"]
+    assert fake.timeouts == [osplatform.POLL_SECONDS, osplatform.POLL_SECONDS, None, None]
+
+
+def test_watch_drive_sees_a_quick_swap_with_events(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#282 with events: the disc going wakes the watcher (the tray is open: one
+    answer of "no disc" is the eject), the new one wakes it again while the
+    drive still answers "not ready"; a short wait later the new disc is opened."""
+    statuses = iter([DriveStatus.DISC, DriveStatus.EMPTY, DriveStatus.UNKNOWN,
+                     DriveStatus.UNKNOWN, DriveStatus.DISC, DriveStatus.DISC])
+    stop = threading.Event()
+    fake = FakeEvents(stop, waits=6)
+    discs = iter(["Mad Max", "The Dark Knight Rises"])
+    events: list[str] = []
+
+    class Lib:
+        def add(self, source: Source) -> list[FileEntry]:
+            return []
+
+        def remove(self, entries: Sequence[FileEntry]) -> None:
+            events.append("remove")
+
+    def open_disc(path: str, langs: list[str] | None, *,
+                  lookup_enabled: bool = False) -> list[Source]:
+        movie = DiscSource(str(tmp_path / "d"))
+        movie.disc_name = next(discs)
+        events.append(f"open {movie.disc_name}")
+        return [movie]
+
+    def status(device: str) -> DriveStatus:
+        return next(statuses)
+
+    def drive_events(device: str, s: threading.Event) -> FakeEvents:
+        return fake
+
+    monkeypatch.setattr(bd3d_fs, "drive_status", status)
+    monkeypatch.setattr(bd3d_fs, "open_disc", open_disc)
+    monkeypatch.setattr(bd3d_fs, "drive_events", drive_events)
+    bd3d_fs.watch_drive("DRIVE", Lib(), None, False, StatusFile(tmp_path / "s.json"), stop)
+    assert events == ["open Mad Max", "remove", "open The Dark Knight Rises"]
+    assert fake.timeouts == [None, None, osplatform.POLL_SECONDS, osplatform.POLL_SECONDS,
+                             None, None]
