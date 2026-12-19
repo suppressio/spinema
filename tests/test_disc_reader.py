@@ -1,8 +1,13 @@
 import io
+import os
+import runpy
 import socket
+import sys
 import threading
 import time
-from typing import Self, override
+import types
+from typing import Any, Self, override
+from unittest.mock import Mock
 
 import pytest
 
@@ -17,6 +22,7 @@ from disc_reader import (
     pes_pts,
     shift_timestamps,
 )
+from fakes import FakeBluray
 from ssif_demux import BASE_PID, timestamp
 
 AUDIO, OTHER_AUDIO, PGS = 0x1100, 0x1101, 0x1200
@@ -281,3 +287,109 @@ def test_remux_2d_broken_pipe() -> None:
     remux = Remux2D(Closed(), {AUDIO}, KEY_PTS)
     remux.feed(source_packets(disc_stream()))
     assert remux.broken
+
+
+# --- reading a disc: the process as the first stage of a pipeline ----------------
+
+UNIT = 6144
+
+
+class StreamFile:
+    """A .m2ts or .ssif of a fake disc, read in 6144-byte units like bluray.DiscFile
+    reads a real one: `data`, then the end of the file."""
+
+    pos = 0
+
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+
+    def seek(self, offset: int) -> None:
+        self.pos = offset
+
+    def read_unit(self) -> bytes:
+        unit = self.data[self.pos:self.pos + UNIT]
+        self.pos += len(unit)
+        return unit
+
+    def close(self) -> None:
+        pass
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
+class StreamDisc(FakeBluray):
+    """FakeBluray's playlists and clips, with every stream file holding `data`."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__()
+        self.data = data
+
+    def open(self, path: str) -> StreamFile:
+        return StreamFile(self.data)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
+class Stdout:
+    """sys.stdout while the reader's `__main__` runs: its bytes are the test's to
+    read (pytest's text capture cannot hold them), and it has a file descriptor,
+    which pytest's has not."""
+
+    closed = False
+
+    def __init__(self) -> None:
+        self.buffer = io.BytesIO()
+
+    def fileno(self) -> int:
+        return 7
+
+    def close(self) -> None:
+        self.closed = True       # closing pytest's capture would break the other tests
+
+
+def reader_process(disc: StreamDisc, mode: str, monkeypatch: pytest.MonkeyPatch,
+                   playlist: str = "00080") -> tuple[Stdout, Mock, Mock]:
+    """What to check once disc_reader.py's `__main__` ran for `disc`: its stdout,
+    and the exit's os.dup2 and os.open (the reader points stdout at /dev/null)."""
+    fake: Any = types.ModuleType("bluray")
+
+    def open_disc(path: str) -> StreamDisc:
+        return disc
+
+    fake.Disc = open_disc
+    monkeypatch.setitem(sys.modules, "bluray", fake)
+    monkeypatch.setattr(sys, "argv", ["disc_reader.py", "/dev/sr0", "--playlist", playlist,
+                                      "--start", "0", "--mode", mode])
+    monkeypatch.setenv("PYTHONUNBUFFERED", "1")
+    stdout = Stdout()
+    monkeypatch.setattr(sys, "stdout", stdout)
+    dup2, open_ = Mock(), Mock(return_value=99)
+    monkeypatch.setattr(os, "dup2", dup2)
+    monkeypatch.setattr(os, "open", open_)
+    return stdout, dup2, open_
+
+
+@pytest.mark.parametrize("mode", ["2d", "3d"])
+def test_reader_exits_0_after_the_end_of_the_title(
+        monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    """run_2d() and run_3d() closed sys.stdout at the end, and the exit's os.dup2
+    then raised ValueError: a Traceback at the end of every pipeline log section
+    and exit code 1, so every pipeline that reached its end looked failed (#273)."""
+    data = source_packets(disc_stream())
+    disc = StreamDisc(data + bytes(-len(data) % UNIT))       # whole units, then EOF
+    stdout, dup2, open_ = reader_process(disc, mode, monkeypatch,
+                                         "00080" if mode == "2d" else "00070")
+    runpy.run_path(disc_reader.__file__, run_name="__main__")   # no exception: exit 0
+    open_.assert_called_once_with(os.devnull, os.O_WRONLY)
+    dup2.assert_called_once_with(99, 7)                        # stdout was still open
+    assert not stdout.closed and disc.closed
+    if mode == "2d":
+        assert stdout.buffer.getvalue().startswith(b"\x47")     # the filtered TS
