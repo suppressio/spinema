@@ -27,7 +27,7 @@ Nothing is ripped or copied: the PC reads, decrypts and decodes the disc while y
 | Debian or Ubuntu, amd64 | [Release package (`.deb`)](#install-on-debian-or-ubuntu) | Tested on Debian testing with real discs (script install); the `.deb` installed by CI in clean Debian 13 and Ubuntu 24.04 containers |
 | Other Linux distributions | [Docker](docs/INSTALLATION.md#docker) | Tested on Debian testing with real discs |
 | Windows 11, 64-bit | [Installer](#install-on-windows) | In development for v1.8. Tested only in a Windows 11 virtual machine, with a real drive: a 2D Blu-ray (BD+) and a DVD |
-| macOS | — | Not supported yet |
+| macOS 14 or later | [Script from a clone](#install-on-macos) | In development. Tested only in a macOS 14 virtual machine (Intel), without a drive: never on a real Mac ([#308](https://github.com/suppressio/spinema/issues/308)) |
 
 A personal project, made in spare time. Devices, players and discs tried so far: [docs/TESTED.md](docs/TESTED.md).
 
@@ -54,12 +54,12 @@ A personal project, made in spare time. Devices, players and discs tried so far:
 
 Commercial Blu-rays are encrypted with AACS, and some also with BD+; DVDs with CSS. Spinema **does not provide or download any key**: it uses what you put on the PC. Unencrypted ISO files and BDMV folders need nothing.
 
-| What | Needed for | Linux | Docker | Windows |
-|---|---|---|---|---|
-| `KEYDB.cfg`, an AACS key database for libaacs | Blu-rays | `~/.config/aacs/KEYDB.cfg` | the folder set as `AACS_DIR` | `%APPDATA%\aacs\KEYDB.cfg` |
-| `vm0/` and `convtab/` for libbdplus | BD+ Blu-rays | `~/.config/bdplus/` | the folder set as `BDPLUS_DIR` | `%APPDATA%\bdplus\` |
-| libdvdcss | encrypted DVDs | `sudo apt install libdvd-pkg && sudo dpkg-reconfigure libdvd-pkg` (Debian: `contrib` section) | not in the image; `docker-compose.yml` has a commented line to use the host's | *Spinema - get libdvdcss* in the Start menu |
-| MakeMKV, optional | Blu-rays that libaacs cannot open | installed and activated | not in the image | installed in its default folder and activated |
+| What | Needed for | Linux | Docker | Windows | macOS |
+|---|---|---|---|---|---|
+| `KEYDB.cfg`, an AACS key database for libaacs | Blu-rays | `~/.config/aacs/KEYDB.cfg` | the folder set as `AACS_DIR` | `%APPDATA%\aacs\KEYDB.cfg` | `~/Library/Preferences/aacs/KEYDB.cfg` |
+| `vm0/` and `convtab/` for libbdplus | BD+ Blu-rays | `~/.config/bdplus/` | the folder set as `BDPLUS_DIR` | `%APPDATA%\bdplus\` | `~/Library/Preferences/bdplus/` |
+| libdvdcss | encrypted DVDs | `sudo apt install libdvd-pkg && sudo dpkg-reconfigure libdvd-pkg` (Debian: `contrib` section) | not in the image; `docker-compose.yml` has a commented line to use the host's | *Spinema - get libdvdcss* in the Start menu | installed by the script (Homebrew) |
+| MakeMKV, optional | Blu-rays that libaacs cannot open | installed and activated | not in the image | installed in its default folder and activated | not tried |
 
 - **libaacs** is tried first; **MakeMKV** only for a disc libaacs cannot decrypt. After installing MakeMKV, open it once and either start its 30-day evaluation or enter a registration key (*Help → Register*; the free beta key is on the [MakeMKV forum](https://forum.makemkv.com/forum/viewtopic.php?t=1053)): until then it decrypts nothing.
 - **BD+ discs** (a minority, released up to about 2017) are decrypted by libaacs with libbdplus, never with MakeMKV: MakeMKV opens them, but the picture breaks up after every jump in the movie. `vm0/` is libbdplus's configuration, `convtab/` the precomputed conversion tables of the discs; a community archive covers practically every BD+ disc. Where to find them: the [ArchWiki Blu-ray page](https://wiki.archlinux.org/title/Blu-ray) and the thread it links ([archived copy](https://web.archive.org/web/20260910011411/https://forum.doom9.org/showthread.php?t=176924)). A BD+ disc without its table is skipped, and the log says so.
@@ -103,6 +103,27 @@ The installer also installs [WinFsp](https://winfsp.dev) when it is missing, and
 "C:\Program Files\Spinema\spinema.cmd" --audio-lang ita,eng --subs ita,eng
 ```
 
+## Install on macOS
+
+Not yet tried on a real Mac, with a drive: [#308](https://github.com/suppressio/spinema/issues/308). You need [Homebrew](https://brew.sh) and Apple's Command Line Tools (`xcode-select --install`).
+
+1. Clone the repository and run the script as your normal user (no `sudo`): it installs FFmpeg, Python 3.12, libbluray, libaacs, libbdplus, libdvdread, libdvdcss and macFUSE with Homebrew, builds the edge264 decoder, and puts the program in `~/.local/opt/spinema` and the `spinema` command in `~/.local/bin`.
+   ```console
+   git clone https://github.com/suppressio/spinema.git
+   cd spinema
+   scripts/install-macos.sh
+   ```
+2. Allow macFUSE's system extension in *System Settings → Privacy & Security*. On Apple Silicon, kernel extensions must first be enabled from Recovery (*Startup Security Utility*), then the Mac restarted. Not needed with `--share dlna`.
+3. Share the folder `~/Spinema` with *System Settings → General → Sharing → File Sharing*, read-only for *Everyone* (or for one of your users, to require a password). Spinema mounts `Disks` inside it.
+4. Put your keys in `~/Library/Preferences/aacs/` and `~/Library/Preferences/bdplus/` ([Decryption](#decryption-bring-your-own-keys)).
+5. Start it, with the languages you want:
+   ```console
+   spinema --audio-lang ita,eng --subs ita,eng
+   ```
+   It works when the log shows one `watching` line per drive and `mounted on /Users/<you>/Spinema/Disks`. Stop it with `Ctrl+C`.
+
+The script ends with these steps and, if `~/.local/bin` is not in your `PATH`, the line to add to `~/.zshrc`. The video is encoded with x264; `--encoder videotoolbox` uses the Mac's encoder instead, untested ([docs/OPTIONS.md](docs/OPTIONS.md)).
+
 ## Watch a disc
 
 1. Insert the disc and wait about 15 seconds. The log lists the files it adds, for example `+ Blu-ray 3D/ITA - Tron - Legacy 3D - 3D SBS.ts`.
@@ -134,6 +155,7 @@ The defaults offer every language on the disc. Most people want only their own: 
 
 - **Debian or Ubuntu package**: install the new `.deb` the same way (`sudo apt install ./spinema_<version>_amd64.deb`); `sudo apt remove spinema` uninstalls it.
 - **Windows**: [docs/WINDOWS.md](docs/WINDOWS.md#updating).
+- **macOS**: `git pull` in the clone, then `scripts/install-macos.sh` again. To uninstall, delete `~/.local/opt/spinema` and `~/.local/bin/spinema`.
 - **Script install and Docker**, and updating from older versions (the share moved to `\\PC\Spinema\Disks`; the project was called `bluray3d-xr`): [docs/INSTALLATION.md](docs/INSTALLATION.md#updating).
 
 `spinema --version` (on Windows, `spinema.cmd --version`) says which version you have.
