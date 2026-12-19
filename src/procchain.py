@@ -14,10 +14,18 @@ import os
 import subprocess
 import time
 from collections.abc import Sequence
+from pathlib import Path
 from typing import IO, Any
 
 log = logging.getLogger("bd3d_fs")
 KILL_WAIT = 5      # seconds killed stages get to exit (library.py has its own, for Generator)
+
+
+def _stage_name(argv: Sequence[str]) -> str:
+    """A stage as the log names it: the script an interpreter runs (disc_reader.py,
+    dvd_reader.py), else its program (ffmpeg, edge264mvc_test)."""
+    script = next((a for a in argv if a.endswith(".py")), None)
+    return Path(script if script is not None else argv[0]).name
 
 
 class ProcessChain:
@@ -56,9 +64,22 @@ class ProcessChain:
         if upstream is None:
             raise RuntimeError("the chain has no output pipe")
         self.stdout = upstream
+        self.names = [_stage_name(argv) for argv in stages]   # one per stage, in order
 
     def failed(self) -> bool:
         return any(p.poll() not in (None, 0) for p in self.processes)
+
+    def exit_codes(self) -> list[int | None]:
+        """How each stage ended, in chain order: None while it runs, a negative
+        code for the signal that killed it. Only meaningful once they exited
+        (finish()) or were stopped."""
+        return [p.poll() for p in self.processes]
+
+    def failures(self) -> list[tuple[str, int]]:
+        """(name, exit code) of each stage that ended nonzero, in chain order: what
+        a failed pipeline's warning says (#273)."""
+        return [(name, code) for name, code in zip(self.names, self.exit_codes(), strict=True)
+                if code not in (None, 0)]
 
     def finish(self, timeout: float) -> bool:
         """Once the output reached EOF: wait up to `timeout` in all for every stage

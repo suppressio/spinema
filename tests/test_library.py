@@ -621,6 +621,113 @@ def test_clock_time() -> None:
     assert library.clock_time(59) == "0:00:59"
 
 
+def test_pipeline_log_section(tmp_path: Path) -> None:
+    """The lines of one pipeline's section: from where its header ends to the next
+    section (another pipeline may have started meanwhile), in .1 once the log was
+    rotated: what a failure's warning looks for its cause in (#273)."""
+    path = tmp_path / "pipeline.log"
+    with library.open_pipeline_log(str(path), "first") as f:
+        start = f.tell()
+        f.write("output of the first\n")
+    with library.open_pipeline_log(str(path), "second") as f:
+        f.write("output of the second\n")
+    assert library.pipeline_log_section(str(path), start) == ["output of the first"]
+    path.replace(tmp_path / "pipeline.log.1")
+    assert library.pipeline_log_section(str(path), start) == ["output of the first"]
+    assert library.pipeline_log_section(str(tmp_path / "nowhere.log"), 0) == []
+
+
+NVENC_NO_DEVICE = [          # ffmpeg 9.1, an encoder no GPU can open
+    "[h264_nvenc @ 0x55e8] Width 8192 exceeds 4096",
+    "[h264_nvenc @ 0x55e8] No capable devices found",
+    ("[vost#0:0/h264_nvenc @ 0x55e8] [enc:h264_nvenc @ 0x55e8] Error while opening encoder - maybe "
+    "incorrect parameters such as bit_rate, rate, width or height."),
+    "[vf#0:0 @ 0x55e8] Error sending frames to consumers: Generic error in an external library",
+    "[vf#0:0 @ 0x55e8] Task finished with error: Generic error in an external library",
+    "[vost#0:0/h264_nvenc @ 0x55e8] Terminating thread with error: Invalid argument",
+    ("[out#0/mpegts @ 0x55e8] Nothing was written into output file, because at least one of its "
+    "streams received no packets."),
+]
+X264_BAD_PRESET = [          # ffmpeg 9.1 again
+    "x264 [error]: invalid preset 'bogus'",
+    "[libx264 @ 0x560a] Error setting preset/tune bogus/(null).",
+    ("[vost#0:0/libx264 @ 0x560a] [enc:libx264 @ 0x560a] Error while opening encoder - maybe "
+    "incorrect parameters such as bit_rate, rate, width or height."),
+    "[vf#0:0 @ 0x560a] Error sending frames to consumers: Invalid argument",
+    "[vost#0:0/libx264 @ 0x560a] [enc:libx264 @ 0x560a] Could not open encoder before EOF",
+    "[vost#0:0/libx264 @ 0x560a] Task finished with error: Invalid argument",
+    "[vost#0:0/libx264 @ 0x560a] Terminating thread with error: Invalid argument",
+    ("[out#0/mpegts @ 0x560a] Nothing was written into output file, because at least one of its "
+    "streams received no packets."),
+]
+
+
+def test_the_last_error_line_of_a_section() -> None:
+    """The cause a failure's warning quotes (#273): the last line of the pipeline
+    log's section that looks like an error, past the lines in which ffmpeg's own
+    machinery only passes the failure on (each of these ends with "Terminating
+    thread with error" and "Nothing was written into output file")."""
+    assert library.last_error_line(NVENC_NO_DEVICE) == \
+        "[h264_nvenc @ 0x55e8] No capable devices found"
+    assert library.last_error_line(X264_BAD_PRESET) == \
+        "[libx264 @ 0x560a] Error setting preset/tune bogus/(null)."
+    # an encoder option ffmpeg rejects: the untagged lines about the output it
+    # could not open are not the cause either
+    assert library.last_error_line([
+        "[h264_nvenc @ 0x5613] [Eval @ 0x7ff] Undefined constant or missing '(' in 'bogus'",
+        '[h264_nvenc @ 0x5613] Unable to parse "preset" option value "bogus"',
+        "[h264_nvenc @ 0x5613] Error setting option preset to value bogus.",
+        "[vost#0:0/h264_nvenc @ 0x5613] Error applying encoder options: Invalid argument",
+        "Error opening output file -.",
+        "Error opening output files: Invalid argument"]) == \
+        "[h264_nvenc @ 0x5613] Error setting option preset to value bogus."
+    # a spot the drive cannot read: the reader's own last word
+    cause = library.last_error_line([
+        "disc_reader: clip 00098, keyframe 1.000s, m2ts offset 6144",
+        "bluray: read error in BDMV/STREAM/00098.m2ts at offset 6144: trying again (2 of 3)",
+        ("disc_reader: read error in BDMV/STREAM/00098.m2ts at offset 6144 (clip 00098, "
+         "01:09:10 into the title): giving up, the title ends here"),
+    ])
+    assert cause is not None and cause.endswith("giving up, the title ends here")
+    # a stage that was killed leaves warnings only: nothing to quote
+    warnings_only = [
+        ("[in#0/mpegts @ 0x1] Could not find codec parameters for stream 0 (Video: h264, none): "
+        "unspecified size"),
+        ("Consider increasing the value for the 'analyzeduration' (2000000) and 'probesize' "
+        "(10000000) options"),
+        "[h264 @ 0x2] corrupt decoded frame",
+    ]
+    assert library.last_error_line(warnings_only) is None
+    assert library.last_error_line([]) is None
+
+
+def test_the_failure_warning_names_the_stage_its_exit_code_and_the_cause(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """#273: "the pipeline failed (a stage exited with an error, see the pipeline
+    log)" sent the person to the log for everything. The warning now says which
+    stage, with what code, and quotes the last error line of that pipeline's
+    section; so does the EIO the reads get."""
+    script = tmp_path / "disc_reader.py"
+    script.write_text("import sys\nfor line in " + repr(NVENC_NO_DEVICE) +
+                      ": sys.stderr.write(line + chr(10))\nsys.exit(2)\n")
+
+    def fake_decode_failing(source: Source, start: float, output_args: list[str],
+                            filter_suffix: str = "") -> list[list[str]]:
+        return [[sys.executable, str(script)],
+                [sys.executable, "-c", "import sys; sys.stdin.buffer.read()"]]
+
+    monkeypatch.setattr(library, "decode_command", fake_decode_failing)
+    caplog.set_level(logging.WARNING, logger="bd3d_fs")
+    vf = vfile(tmp_path)
+    with pytest.raises(OSError, match=r"disc_reader.py exited with code 2") as e:
+        vf.read(0, 4096)
+    assert e.value.errno == errno.EIO
+    assert ("Movie - 3D SBS.ts: the pipeline failed (disc_reader.py exited with code 2): "
+            "[h264_nvenc @ 0x55e8] No capable devices found" in caplog.text)
+    assert library.pipeline_log_section(str(tmp_path / "pipeline.log"), vf.gens[0].log_start) \
+        == NVENC_NO_DEVICE
+
+
 def test_pipeline_log_appends_and_rotates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "pipeline.log"
     for title in ("first", "second"):

@@ -22,6 +22,7 @@ import functools
 import logging
 import math
 import os
+import re
 import shlex
 import subprocess
 import threading
@@ -85,6 +86,7 @@ SLOW_WAIT_LOG_EVERY = 30.0
 # pulling data slowly is held back by the network or itself, not by the disc
 READY_ENOUGH = 4.0
 PIPELINE_LOG_MAX = 10 * 1024 * 1024  # the pipeline log is rotated beyond this size
+LOG_TAIL_LINES = 200                 # of a pipeline's section: its failure is at the end
 
 
 @functools.cache
@@ -123,6 +125,57 @@ def clock_time(seconds: float) -> str:
     return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}"
 
 
+# what a failed pipeline's warning quotes as the cause: the last line of the
+# pipeline log's section that looks like an error (#273: the warning used to send
+# the person to the log for everything) ...
+_ERROR_LINE = re.compile(r"error|failed|cannot|can't|unable|no capable|invalid|denied|"
+                         r"out of memory", re.IGNORECASE)
+# ... except the lines in which ffmpeg's own machinery only passes a failure on:
+# its filter graphs and output streams ([vf#0:0 @ ...], [vost#0:0/h264_nvenc @ ...],
+# "Task finished with error", "Terminating thread with error") and its two untagged
+# lines about the output it could not open. The cause is said by a library
+# component ([h264_nvenc @ ...] No capable devices found) or by another stage.
+_FFMPEG_ECHO = re.compile(r"\[[^\]]*#[^\]]*@|^Error opening output files?")
+
+
+def how_it_ended(name: str, code: int) -> str:
+    """A failed stage for the log: 'disc_reader.py exited with code 2', or the
+    signal it was killed with (a person killing ffmpeg by hand, #273)."""
+    if code < 0:
+        return f"{name} was killed by signal {-code}"
+    return f"{name} exited with code {code}"
+
+
+def pipeline_log_section(path: str, start: int) -> list[str]:
+    """The last LOG_TAIL_LINES lines the stages wrote to the pipeline log from byte
+    `start` (where the header of their section ends) to the next section: read
+    back once they exited, for the cause of a failure. In the .1 the log was
+    rotated to if that happened in between."""
+    for candidate in (path, path + ".1"):
+        try:
+            with open(candidate, "rb") as f:
+                if f.seek(0, os.SEEK_END) < start:
+                    continue                        # shorter than that: rotated since
+                f.seek(start)
+                text = f.read().decode("utf-8", "replace")
+        except OSError:                            # (the .1 that does not exist)
+            continue
+        return text.partition("\n===")[0].splitlines()[-LOG_TAIL_LINES:]
+    return []
+
+
+def last_error_line(lines: list[str]) -> str | None:
+    """The cause a failure's warning quotes: the last line of a pipeline log
+    section that looks like an error (_ERROR_LINE) and is not ffmpeg passing one
+    on (_FFMPEG_ECHO); None when there is none (a stage that was killed leaves
+    warnings only)."""
+    for line in reversed(lines):
+        stripped = line.strip()
+        if stripped and _ERROR_LINE.search(stripped) and not _FFMPEG_ECHO.search(stripped):
+            return stripped
+    return None
+
+
 def open_pipeline_log(path: str, title: str) -> TextIO:
     """The pipeline log, appended to: one section per pipeline, so the output of
     earlier pipelines (before a jump, before a stall) is still there. Rotated to
@@ -159,7 +212,8 @@ class Generator:
         self.buf_start = self.base     # virtual-file offset of buf[0]
         self.reader_pos = self.base
         self.eof = False
-        self.failed = False          # a stage exited nonzero: read() fails past the end
+        self.failed = False          # a stage ended nonzero: read() fails past the end
+        self.failure = ""            # how: "disc_reader.py exited with code 2, ..."
         self.stopped = False
         self.last_used = time.monotonic()
         self.cond = threading.Condition()
@@ -171,6 +225,7 @@ class Generator:
         self.switch_at: int | None = None
         self.jump_at: int | None = None       # first offset the player read
         self.path, self.bytes_per_sec, self.is_loader = vf.path, vf.bytes_per_sec, loader
+        self.kind = "the loading animation's pipeline" if loader else "the pipeline"
         self.slow_logged = 0.0
         self.reader = current_reader()     # who made it start, for the log
 
@@ -195,9 +250,11 @@ class Generator:
         # command a person can paste into a shell as it is (docs/DEVELOPMENT.md)
         env_prefix = "".join(f"{k}={v} " for k, v in source.env.items())
         log.debug("  %s%s", env_prefix, " | ".join(shlex.join(stage) for stage in stages))
+        self.log_path, self.log_start = vf.log_path, 0
         try:
             with open_pipeline_log(vf.log_path, f"{vf.path}: {'loader' if loader else 'pipeline'} "
                                    f"from {start:.1f}s") as stderr:
+                self.log_start = stderr.tell()      # where the stages' output begins
                 self.chain = ProcessChain(stages, env=source.env, stderr=stderr)
         except BaseException:
             # the loading animation is already running: nothing would stop it
@@ -231,12 +288,17 @@ class Generator:
                 failed = self.chain.finish(KILL_WAIT)
                 with self.cond:
                     stopped = self.stopped
-                with self.cond:
-                    if not stopped and failed:
+                failures = self.chain.failures() if failed and not stopped else []
+                if failures:
+                    # the stages have exited: their section of the pipeline log is
+                    # complete, and its last error line is the cause (#273)
+                    cause = last_error_line(pipeline_log_section(self.log_path, self.log_start))
+                    self.failure = ", ".join(how_it_ended(name, code) for name, code in failures)
+                    with self.cond:
                         self.failed = True
-                    if self.failed:
-                        log.warning("%s: the pipeline failed (a stage exited with an error, "
-                                    "see the pipeline log)", self.path)
+                    log.warning("%s: %s failed (%s)%s", self.path, self.kind, self.failure,
+                                f": {cause}" if cause else "")
+                with self.cond:
                     self.eof = True
                     self.cond.notify_all()
                 return
@@ -305,8 +367,8 @@ class Generator:
                 # player shows. Padding would be null packets it waits behind
                 # forever (#273). An animation that died is no reason to fail: the
                 # movie takes over from it as from a played one.
-                raise OSError(errno.EIO, f"{self.path}: the pipeline failed at "
-                                 f"{clock_time(self.end / self.bytes_per_sec)}")
+                raise OSError(errno.EIO, f"{self.path}: the pipeline failed ({self.failure}) "
+                                 f"at {clock_time(self.end / self.bytes_per_sec)}")
             # the real movie ended slightly before the computed size
             data += null_padding(offset + len(data), size - len(data))
         return data
