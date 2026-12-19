@@ -870,10 +870,11 @@ What the code does: `readdir` returns `(name, attributes, 0)` for every entry, `
 |---|---|
 | edge264 builds with the Command Line Tools clang and its own `Makefile`, no other tool: `make -j8 CC=clang` (no Homebrew, no CMake). It gives `edge264mvc_test` and `libedge264mvc.2.dylib`; the program finds the library through `@rpath`, i.e. next to itself, so the two files must be installed in the same folder, as on Linux | verified (`make`, `otool -L`, `edge264mvc_test -h`) |
 | Frame-identical output to Linux on edge264-mvc's own test streams: `make check-conformance` passes **151/151** conformance fixtures (the JVT conformance streams, MVC ones included, against the per-view hashes in the repository's manifest) in each of its five passes (single thread, paced, 8 threads, automatic threads, trace on), and 24/24 liveness fixtures. The same commit built with GCC on Linux (Debian testing, x86-64) gives the same result | verified (both runs on 2026-12-19) |
+| Frame-identical output to Linux on a real 3D disc: the decoder input of `test_decoded_3d_frames` (12 MB of *Mad Max: Fury Road* 3D from 50% of the movie, made on Linux from the disc in the drive) decoded on the VM gives a 3840×1080 stream whose first 48 frames have the same framemd5 as the reference recorded on Linux (the test's SHA-256 of the 48 hashes, `37d80afd…`). The same input decoded on Linux gives the same value | verified (input made and hashed on Linux, decoded on the VM, same input SHA-256 on both sides) |
 
 ### Gaps
 
-- **The disc reference was not run on macOS.** The integration tests compare 48 decoded frames of a 3D disc with hashes recorded on Linux (`test_decoded_3d_frames`); that needs the disc's MVC stream as input, and the conformance streams above stand in for it. Not run: no 3D disc was in the drive during the check.
+- **The integration tests themselves were not run on macOS:** the drive is on the Linux host, so the disc's decoder input was made there and only edge264 ran on the VM. One disc (*Mad Max: Fury Road*), one position.
 - **Apple Silicon:** the ARM code path (NEON), its speed and its output were not run: no Apple hardware. They are [#308](https://github.com/suppressio/spinema/issues/308), on a real Mac. MVC decoding must stay above about 1.5× real time there.
 - **Speed:** a speed measured under KVM on an emulated CPU is not a Mac figure, so none is reported.
 - The installer that will run this build, `install-macos.sh`, is [#101](https://github.com/suppressio/spinema/issues/101).
