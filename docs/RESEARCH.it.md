@@ -860,3 +860,20 @@ Cosa fa il codice: `readdir` restituisce `(nome, attributi, 0)` per ogni voce, `
 - **WinFsp:** l'elenco ora porta modo e inode veri per ogni voce (mfusepy passa al filler solo `st_mode` e `st_ino`; prima erano entrambi 0). Su Windows è atteso innocuo o migliore, e non è stato eseguito.
 - A `umount -f` sono dati 30 s; un blocco più lungo viene tagliato e il thread del ciclo può sopravvivergli.
 - L'avvio del programma intero (`bd3d_fs.py` con un disco) su macOS e il suo arresto con Ctrl+C: sono stati eseguiti solo il file system e il suo smontaggio. Le librerie e gli eventi del lettore sono in altre sotto-issue della #97.
+
+
+## macOS: compilazione di edge264
+
+> Registrato il 2026-12-19 per [#98](https://github.com/suppressio/spinema/issues/98) sulla macchina virtuale `macos-sonoma` (macOS 14.8.9, Intel Haswell sotto KVM, 8 core), con edge264-mvc v2026.10.19 (commit `f181792`, quello fissato da `scripts/install.sh`) e Apple clang 16.0.0 dei Command Line Tools. Nessun Mac reale e nessun Apple Silicon: sono [#308](https://github.com/suppressio/spinema/issues/308).
+
+| Osservato | Si basa su |
+|---|---|
+| edge264 si compila con il clang dei Command Line Tools e il suo `Makefile`, senza altri strumenti: `make -j8 CC=clang` (niente Homebrew, niente CMake). Produce `edge264mvc_test` e `libedge264mvc.2.dylib`; il programma trova la libreria tramite `@rpath`, cioè accanto a sé, quindi i due file vanno installati nella stessa cartella, come su Linux | verificato (`make`, `otool -L`, `edge264mvc_test -h`) |
+| Output identico fotogramma per fotogramma a Linux sugli stream di test di edge264-mvc: `make check-conformance` supera **151/151** fixture di conformità (gli stream di conformità JVT, MVC compresi, confrontati con gli hash per vista del manifest del repository) in ognuno dei suoi cinque passaggi (thread singolo, cadenzato, 8 thread, thread automatici, trace attivo), e 24/24 fixture di liveness. Lo stesso commit compilato con GCC su Linux (Debian testing, x86-64) dà lo stesso risultato | verificato (entrambe le esecuzioni il 2026-12-19) |
+
+### Lacune
+
+- **Il riferimento del disco non è stato eseguito su macOS.** I test di integrazione confrontano 48 fotogrammi decodificati di un disco 3D con hash registrati su Linux (`test_decoded_3d_frames`); serve come input lo stream MVC del disco, e gli stream di conformità sopra ne fanno le veci. Non eseguito: durante la prova nel lettore non c'era un disco 3D.
+- **Apple Silicon:** il percorso ARM (NEON), la sua velocità e il suo output non sono stati eseguiti: nessun hardware Apple. Sono [#308](https://github.com/suppressio/spinema/issues/308), su un Mac reale. Lì la decodifica MVC deve restare sopra circa 1,5× il tempo reale.
+- **Velocità:** una velocità misurata sotto KVM su una CPU emulata non è un dato da Mac, quindi non se ne riporta nessuna.
+- L'installer che eseguirà questa compilazione, `install-macos.sh`, è [#101](https://github.com/suppressio/spinema/issues/101).

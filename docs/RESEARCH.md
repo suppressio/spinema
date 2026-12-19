@@ -860,3 +860,20 @@ What the code does: `readdir` returns `(name, attributes, 0)` for every entry, `
 - **WinFsp:** the listing now carries a real mode and inode per entry (mfusepy passes only `st_mode` and `st_ino` to the filler; before, both were 0). That is expected to be harmless or better there, and it was not run on Windows.
 - `umount -f` is given 30 s; a longer hang is cut, and the loop thread may then outlive it.
 - Starting the whole program (`bd3d_fs.py` with a disc) on macOS, and its shutdown with Ctrl+C: only the file system and its unmount were run. The libraries and drive events are in other sub-issues of #97.
+
+
+## macOS: building edge264
+
+> Recorded on 2026-12-19 for [#98](https://github.com/suppressio/spinema/issues/98) on the `macos-sonoma` virtual machine (macOS 14.8.9, Intel Haswell under KVM, 8 cores), with edge264-mvc v2026.10.19 (commit `f181792`, the one `scripts/install.sh` pins) and Apple clang 16.0.0 from the Command Line Tools. No real Mac and no Apple Silicon: those are [#308](https://github.com/suppressio/spinema/issues/308).
+
+| Observed | Rests on |
+|---|---|
+| edge264 builds with the Command Line Tools clang and its own `Makefile`, no other tool: `make -j8 CC=clang` (no Homebrew, no CMake). It gives `edge264mvc_test` and `libedge264mvc.2.dylib`; the program finds the library through `@rpath`, i.e. next to itself, so the two files must be installed in the same folder, as on Linux | verified (`make`, `otool -L`, `edge264mvc_test -h`) |
+| Frame-identical output to Linux on edge264-mvc's own test streams: `make check-conformance` passes **151/151** conformance fixtures (the JVT conformance streams, MVC ones included, against the per-view hashes in the repository's manifest) in each of its five passes (single thread, paced, 8 threads, automatic threads, trace on), and 24/24 liveness fixtures. The same commit built with GCC on Linux (Debian testing, x86-64) gives the same result | verified (both runs on 2026-12-19) |
+
+### Gaps
+
+- **The disc reference was not run on macOS.** The integration tests compare 48 decoded frames of a 3D disc with hashes recorded on Linux (`test_decoded_3d_frames`); that needs the disc's MVC stream as input, and the conformance streams above stand in for it. Not run: no 3D disc was in the drive during the check.
+- **Apple Silicon:** the ARM code path (NEON), its speed and its output were not run: no Apple hardware. They are [#308](https://github.com/suppressio/spinema/issues/308), on a real Mac. MVC decoding must stay above about 1.5× real time there.
+- **Speed:** a speed measured under KVM on an emulated CPU is not a Mac figure, so none is reported.
+- The installer that will run this build, `install-macos.sh`, is [#101](https://github.com/suppressio/spinema/issues/101).
