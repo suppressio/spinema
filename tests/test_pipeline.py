@@ -17,6 +17,18 @@ VAAPI_SUFFIX = pipeline.FILTER_SUFFIX["vaapi"]
 @pytest.fixture(autouse=True)
 def private_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    pipeline.RUN._fallback = None       # no pipeline fell back to x264 in this test
+
+
+def test_the_run_keeps_the_encoder_a_pipeline_fell_back_to() -> None:
+    """#273: a pipeline whose encoder cannot open makes the run fall back to x264
+    once; from then on every pipeline is built with x264, whatever was chosen at
+    start, so no seek pays a failed GPU attempt first."""
+    assert pipeline.encoder_in_use("nvenc") == "nvenc"
+    assert pipeline.fall_back_to_x264() is True       # the first pipeline that asks
+    assert pipeline.encoder_in_use("nvenc") == "x264"
+    assert pipeline.encoder_in_use("vaapi") == "x264"
+    assert pipeline.fall_back_to_x264() is False      # another one, a moment later
 
 
 def test_qualities() -> None:
@@ -289,3 +301,24 @@ def test_decode_mkv(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     assert "[1:4]split[sa][sb]" in graph
     i = ffmpeg.index("-ss")
     assert ffmpeg[i:i + 4] == ["-ss", "42.125", "-i", s.path]
+
+
+def test_encoder_codec() -> None:
+    assert [pipeline.encoder_codec(e) for e in ("nvenc", "vaapi", "x264")] == \
+        ["h264_nvenc", "h264_vaapi", "libx264"]
+
+
+def test_only_ffmpeg_saying_so_counts_as_an_encoder_that_could_not_open() -> None:
+    """ffmpeg's own words in fftools/ffmpeg_enc.c, the same since 4.0. A stream that
+    ended before its encoder was needed ("Could not open encoder before EOF": an
+    empty input) is no reason to leave the GPU (#273)."""
+    assert pipeline.encoder_could_not_open([
+        "[h264_nvenc @ 0x55e8] No capable devices found",
+        ("[vost#0:0/h264_nvenc @ 0x55e8] [enc:h264_nvenc @ 0x55e8] Error while opening encoder - "
+        "maybe incorrect parameters such as bit_rate, rate, width or height.")])
+    assert pipeline.encoder_could_not_open([
+        ("[vost#0:0/libx264 @ 0x55e8] Error while opening encoder for output stream #0:0 -- "
+        "maybe incorrect parameters such as bit_rate, rate, width or height")])   # ffmpeg 6.x
+    assert not pipeline.encoder_could_not_open([
+        "[vost#0:0/libx264 @ 0x55e8] [enc:libx264 @ 0x55e8] Could not open encoder before EOF"])
+    assert not pipeline.encoder_could_not_open([])

@@ -37,6 +37,10 @@ from pipeline import (
     Quality,
     decode_command,
     encoder_args,
+    encoder_codec,
+    encoder_could_not_open,
+    encoder_in_use,
+    fall_back_to_x264,
     filter_suffix,
     quality_for,
     with_filter_suffix,
@@ -86,7 +90,7 @@ SLOW_WAIT_LOG_EVERY = 30.0
 # pulling data slowly is held back by the network or itself, not by the disc
 READY_ENOUGH = 4.0
 PIPELINE_LOG_MAX = 10 * 1024 * 1024  # the pipeline log is rotated beyond this size
-LOG_TAIL_LINES = 200                 # of a pipeline's section: its failure is at the end
+LOG_TAIL_LINES = 500                 # read back from the log at a failure: the cause is at the end
 
 
 @functools.cache
@@ -147,10 +151,13 @@ def how_it_ended(name: str, code: int) -> str:
 
 
 def pipeline_log_section(path: str, start: int) -> list[str]:
-    """The last LOG_TAIL_LINES lines the stages wrote to the pipeline log from byte
-    `start` (where the header of their section ends) to the next section: read
-    back once they exited, for the cause of a failure. In the .1 the log was
-    rotated to if that happened in between."""
+    """The last LOG_TAIL_LINES lines written to the pipeline log from byte `start`
+    (where the header of a pipeline's section ends) on, the headers of the sections
+    that began after it left out: read back once its stages exited, for the cause
+    of their failure. Not only up to the next header: the sections interleave (the
+    loading animation starts just before its movie and writes on after the movie's
+    header), so what the pipelines that started later wrote is in there too.
+    In the .1 the log was rotated to if that happened in between."""
     for candidate in (path, path + ".1"):
         try:
             with open(candidate, "rb") as f:
@@ -160,7 +167,8 @@ def pipeline_log_section(path: str, start: int) -> list[str]:
                 text = f.read().decode("utf-8", "replace")
         except OSError:                            # (the .1 that does not exist)
             continue
-        return text.partition("\n===")[0].splitlines()[-LOG_TAIL_LINES:]
+        return [line for line in text.splitlines()[-LOG_TAIL_LINES:]
+                if line.strip() and not line.startswith("===")]
     return []
 
 
@@ -217,8 +225,13 @@ class Generator:
         self.stopped = False
         self.last_used = time.monotonic()
         self.cond = threading.Condition()
-        self.ahead_max = AHEAD_MAX
+        self.ahead_max = LOADER_AHEAD * vf.bytes_per_sec if loader and vf.loader else AHEAD_MAX
         self.started = time.monotonic()
+        self.vf, self.start, self.seconds, self.t0 = vf, start, seconds, t0
+        self.produced = False       # this pipeline wrote a byte: a failure later is real
+        self.built_with = ""        # the encoder its chain was built with
+        self.restarted = False      # with x264, once (#273)
+        self.chain: ProcessChain     # set by _start()
         # the loading animation covering this pipeline's start, and the offset
         # (a keyframe of the movie) where the movie takes over from it
         self.loader: Generator | None = None
@@ -229,40 +242,60 @@ class Generator:
         self.slow_logged = 0.0
         self.reader = current_reader()     # who made it start, for the log
 
-        if loader and vf.loader:
-            # same start, so the same timestamps and bytes <-> time mapping as the movie
-            # frequent keyframes: the player can start it anywhere
-            stages = [vf.filler_command(["-stream_loop", "-1", "-i", vf.loader], t0,
-                                        extra=["-g", "6"], sbs=is_side_by_side(vf.loader))]
-            self.ahead_max = LOADER_AHEAD * vf.bytes_per_sec
-        else:
-            stages = decode_command(
-                source, start,
-                [*vf.encode_args, *COMMON_ARGS, "-output_ts_offset", f"{t0:.3f}",
-                 "-f", "mpegts", "-muxrate", str(vf.muxrate), "-"],
-                vf.filter_suffix,
-            )
-            log.info("%s: pipeline from %.1fs (requested %.1fs, offset %d) for %s",
-                     vf.path, start, seconds, self.base, self.reader)
-            if with_loader:
-                self.loader = Generator(vf, seconds, loader=True)
-        # the env prefix is shown here, not in stages[0], for the --debug line to stay a
-        # command a person can paste into a shell as it is (docs/DEVELOPMENT.md)
-        env_prefix = "".join(f"{k}={v} " for k, v in source.env.items())
-        log.debug("  %s%s", env_prefix, " | ".join(shlex.join(stage) for stage in stages))
-        self.log_path, self.log_start = vf.log_path, 0
+        if with_loader:
+            self.loader = Generator(vf, seconds, loader=True)
         try:
-            with open_pipeline_log(vf.log_path, f"{vf.path}: {'loader' if loader else 'pipeline'} "
-                                   f"from {start:.1f}s") as stderr:
-                self.log_start = stderr.tell()      # where the stages' output begins
-                self.chain = ProcessChain(stages, env=source.env, stderr=stderr)
+            self._start()
         except BaseException:
             # the loading animation is already running: nothing would stop it
             if self.loader is not None:
                 self.loader.stop()
             raise
-        self.stdout_fd = self.chain.stdout.fileno()
         threading.Thread(target=self._pump, daemon=True).start()
+
+    def _stages(self) -> list[list[str]]:
+        """The chain's argv lists, with the encoder the run uses now (encoder_in_use):
+        the animation, or the decode chain from the keyframe."""
+        vf, t0 = self.vf, self.t0
+        if self.is_loader and vf.loader:
+            # same start, so the same timestamps and bytes <-> time mapping as the movie
+            # frequent keyframes: the player can start it anywhere
+            return [vf.filler_command(["-stream_loop", "-1", "-i", vf.loader], t0,
+                                      extra=["-g", "6"], sbs=is_side_by_side(vf.loader))]
+        return decode_command(
+            vf.source, self.start,
+            [*vf.encode_args, *COMMON_ARGS, "-output_ts_offset", f"{t0:.3f}",
+             "-f", "mpegts", "-muxrate", str(vf.muxrate), "-"],
+            vf.filter_suffix,
+        )
+
+    def _start(self) -> None:
+        """Start the chain: a section of the pipeline log for its output, and the
+        full command at debug level. Again with x264 when the encoder cannot
+        open (_restart_with_x264)."""
+        vf = self.vf
+        if not self.is_loader:
+            log.info("%s: pipeline from %.1fs (requested %.1fs, offset %d) for %s",
+                     vf.path, self.start, self.seconds, self.base, self.reader)
+        stages = self._stages()
+        # the env prefix is shown here, not in stages[0], for the --debug line to stay a
+        # command a person can paste into a shell as it is (docs/DEVELOPMENT.md)
+        env_prefix = "".join(f"{k}={v} " for k, v in vf.source.env.items())
+        log.debug("  %s%s", env_prefix, " | ".join(shlex.join(stage) for stage in stages))
+        self.log_path, self.log_start = vf.log_path, 0
+        kind = "loader" if self.is_loader else "pipeline"
+        with open_pipeline_log(vf.log_path, f"{vf.path}: {kind} from {self.start:.1f}s") as stderr:
+            self.log_start = stderr.tell()      # where the stages' output begins
+            chain = ProcessChain(stages, env=vf.source.env, stderr=stderr)
+        with self.cond:
+            # a stop() of the moment before would otherwise miss this chain
+            if self.stopped:
+                chain.stop(KILL_WAIT)
+                chain.stdout.close()
+                raise RuntimeError(f"{self.path}: stopped while its pipeline started")
+            self.chain = chain
+            self.stdout_fd = chain.stdout.fileno()
+            self.built_with = vf.encoder
 
     @property
     def end(self) -> int:
@@ -289,6 +322,11 @@ class Generator:
                 with self.cond:
                     stopped = self.stopped
                 failures = self.chain.failures() if failed and not stopped else []
+                if failures and self._encoder_never_opened(failures):
+                    if self._restart_with_x264():
+                        continue
+                    if self.stopped:
+                        failures = []           # stopped meanwhile: no failure of ours
                 if failures:
                     # the stages have exited: their section of the pipeline log is
                     # complete, and its last error line is the cause (#273)
@@ -302,6 +340,7 @@ class Generator:
                     self.eof = True
                     self.cond.notify_all()
                 return
+            self.produced = True
             with self.cond:
                 self.buf += data
                 # never past the end: a pipeline just started from a keyframe far
@@ -312,6 +351,43 @@ class Generator:
                     del self.buf[:drop]
                     self.buf_start += drop
                 self.cond.notify_all()
+
+    def _encoder_never_opened(self, failures: list[tuple[str, int]]) -> bool:
+        """Whether this is the failure of #273: the last stage (ffmpeg) ended by
+        itself with an error before the pipeline produced a byte, and the chain
+        was not built with x264 already. How the stages before it ended says
+        nothing (a reader whose consumer is gone exits 0, edge264 is killed by
+        the broken pipe), so they are not looked at."""
+        last = self.chain.names[-1]
+        return (not self.produced and not self.restarted and bool(failures)
+                and failures[-1][0] == last and failures[-1][1] > 0
+                and self.built_with != "x264")
+
+    def _restart_with_x264(self) -> bool:
+        """ffmpeg could not open the encoder (its log says so): start the same
+        pipeline again with x264, which every pipeline of this run is built with
+        from now on. False if it was stopped meanwhile, or if ffmpeg failed for
+        another reason: then it is a failure like any other."""
+        lines = pipeline_log_section(self.log_path, self.log_start)
+        if not encoder_could_not_open(lines):
+            return False
+        could_not = self.built_with
+        switched = fall_back_to_x264()
+        cause = last_error_line(lines)
+        log.warning("%s: ffmpeg could not open the encoder %s: restarting %s with x264%s"
+                    "%s", self.path, encoder_codec(could_not), self.kind,
+                    ", which this run keeps using (no GPU attempt at every seek)"
+                    if switched else " too", f": {cause}" if cause else "")
+        self.chain.stop(KILL_WAIT)          # nothing left, in principle: finish() waited
+        self.chain.stdout.close()
+        self.restarted = True
+        try:
+            self._start()
+        except Exception as e:  # noqa: BLE001  one more failure of this pipeline
+            if not self.stopped:      # (stop() while it started: not a failure)
+                log.warning("%s: restarting %s with x264 failed: %s", self.path, self.kind, e)
+            return False
+        return True
 
     def covers(self, offset: int) -> bool:
         # while the loading animation plays, the player reads ahead of what the
@@ -397,13 +473,13 @@ class VirtualFile:
         self.parent = parent
         self.source = source
         self.quality = quality
+        self.chosen_encoder = encoder    # as pick_encoder() chose it (the --encoder option)
+        self.vaapi_device = vaapi_device
         # each extra audio track adds its AAC bitrate (+ muxer headroom) to the file:
         # the constant bitrate must hold everything, or the byte <-> time mapping drifts
         extra_tracks = max(0, len(source.audio_langs) - 1)
         self.muxrate = quality.muxrate + extra_tracks * AUDIO_TRACK_MUX
         self.bytes_per_sec = self.muxrate // 8
-        self.encode_args = encoder_args(encoder, quality.video, vaapi_device)
-        self.filter_suffix = filter_suffix(encoder)
         self.log_path = log_path
         self.loader = loader
         # the language goes first: players cut long names, and it must stay visible
@@ -436,6 +512,21 @@ class VirtualFile:
         self.rate_bytes = 0
         self.rate_next = 0               # offset the next sequential read would start at
         self.slow_since: float | None = None
+
+    @property
+    def encoder(self) -> str:
+        """The encoder of this file's pipelines: the chosen one, or x264 once a
+        pipeline of this run could not open its encoder (pipeline.encoder_in_use,
+        #273)."""
+        return encoder_in_use(self.chosen_encoder)
+
+    @property
+    def encode_args(self) -> list[str]:
+        return encoder_args(self.encoder, self.quality.video, self.vaapi_device)
+
+    @property
+    def filter_suffix(self) -> str:
+        return filter_suffix(self.encoder)
 
     def _stale_read(self, offset: int) -> bool:
         """A read the player sent for the position it just left: near the replaced
