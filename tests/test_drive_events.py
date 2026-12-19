@@ -5,12 +5,16 @@ with descriptions shaped like the ones DiskArbitration gave on macOS 14 for a
 USB optical drive (recorded in docs/RESEARCH.md, "macOS drive events:
 DiskArbitration"). Linux (#292): calls to udev's tracker, and, for the thread
 that reads the real monitor, a libudev whose monitor is a socket pair."""
+import ctypes
 import logging
 import socket
+import struct
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
+from ctypes import wintypes
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -448,10 +452,10 @@ def waiting(events: osplatform.DriveEvents) -> threading.Event:
 
 
 @pytest.fixture
-def linux(monkeypatch: pytest.MonkeyPatch) -> osplatform._UdevEvents:
+def linux(monkeypatch: pytest.MonkeyPatch) -> osplatform._DeviceWaiters:
     """The Linux branches, with a tracker nobody feeds but the test, on a
     machine whose kernel checks the drive by itself."""
-    tracker = osplatform._UdevEvents()
+    tracker = osplatform._DeviceWaiters()
     on_linux(monkeypatch)
     monkeypatch.setattr(osplatform, "_udev_events", lambda: tracker)
     monkeypatch.setattr(osplatform, "_media_poll_msecs", polls)
@@ -476,7 +480,7 @@ def linux_host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeUdev:
 
 
 def test_linux_events_wake_the_wait_and_need_one_answer(
-        linux: osplatform._UdevEvents) -> None:
+        linux: osplatform._DeviceWaiters) -> None:
     """A "change" for the drive wakes its watcher, one for another drive does
     not, and one answer of "no disc" is believed: the OS said so."""
     stop = threading.Event()
@@ -494,7 +498,7 @@ def test_linux_events_wake_the_wait_and_need_one_answer(
     events.close()
 
 
-def test_linux_stop_ends_the_wait(linux: osplatform._UdevEvents) -> None:
+def test_linux_stop_ends_the_wait(linux: osplatform._DeviceWaiters) -> None:
     stop = threading.Event()
     events = osplatform.drive_events(SR0, stop)
     events.wait()
@@ -513,7 +517,7 @@ def test_linux_the_drive_may_be_given_by_one_of_its_symlinks(
     def cdrom_is_sr0(path: str) -> str:
         return links.get(path, path)
 
-    tracker = osplatform._UdevEvents(realpath=cdrom_is_sr0)
+    tracker = osplatform._DeviceWaiters(name=cdrom_is_sr0)
     on_linux(monkeypatch)
     monkeypatch.setattr(osplatform, "_udev_events", lambda: tracker)
     monkeypatch.setattr(osplatform, "_media_poll_msecs", polls)
@@ -527,14 +531,14 @@ def test_linux_the_drive_may_be_given_by_one_of_its_symlinks(
     events.close()
 
 
-def test_linux_closing_the_events_stops_listening(linux: osplatform._UdevEvents) -> None:
+def test_linux_closing_the_events_stops_listening(linux: osplatform._DeviceWaiters) -> None:
     events = osplatform.drive_events(SR0, threading.Event())
     events.close()
     linux.changed(SR0)
     assert linux.subscribers() == 0
 
 
-def test_linux_the_wait_can_have_a_timeout(linux: osplatform._UdevEvents) -> None:
+def test_linux_the_wait_can_have_a_timeout(linux: osplatform._DeviceWaiters) -> None:
     stop = threading.Event()
     events = osplatform.drive_events(SR0, stop)
     events.wait()
@@ -546,7 +550,7 @@ def test_linux_the_wait_can_have_a_timeout(linux: osplatform._UdevEvents) -> Non
 
 
 def test_linux_a_monitor_that_dies_falls_back_to_the_timer(
-        linux: osplatform._UdevEvents, monkeypatch: pytest.MonkeyPatch) -> None:
+        linux: osplatform._DeviceWaiters, monkeypatch: pytest.MonkeyPatch) -> None:
     """The udev reader thread dies after the start (an error from libudev): the
     watcher is woken and from then on asks the drive every POLL_SECONDS, two
     "no disc" answers making an eject, as without events: it never waits
@@ -575,7 +579,7 @@ def test_udev_events_are_read_in_a_thread_and_reach_their_drive(
     udev.control.touch()
     monkeypatch.setattr(osplatform, "_UDEV_CONTROL", udev.control)
     monkeypatch.setattr(osplatform.ctypes, "CDLL", udev.load)
-    tracker = osplatform._UdevEvents()
+    tracker = osplatform._DeviceWaiters()
     osplatform._start_udev(tracker)                     # comes back: the monitor receives
     assert udev.loaded == ["libudev.so.1"]
     lib = udev.lib
@@ -636,7 +640,7 @@ def test_linux_a_failed_start_is_not_retried_by_every_call(
         linux_host: FakeUdev, monkeypatch: pytest.MonkeyPatch) -> None:
     starts: list[int] = []
 
-    def start(tracker: osplatform._UdevEvents) -> None:
+    def start(tracker: osplatform._DeviceWaiters) -> None:
         starts.append(1)
         raise OSError("cannot bind the netlink socket")
 
@@ -645,3 +649,115 @@ def test_linux_a_failed_start_is_not_retried_by_every_call(
         assert isinstance(osplatform.drive_events(SR0, threading.Event()),
                           osplatform._PollEvents)
     assert starts == [1]
+
+
+# --- Windows: WM_DEVICECHANGE from a hidden window (#293) ----------------------
+
+E, F = "E:", "F:"
+
+
+def volume_message(letters: str, devicetype: int = 2) -> ctypes.Array[ctypes.c_char]:
+    """A DEV_BROADCAST_VOLUME as Windows hands it with WM_DEVICECHANGE: the
+    letters as bits of dbcv_unitmask (A = bit 0), DBTF_MEDIA set."""
+    mask = sum(1 << (ord(c) - ord("A")) for c in letters)
+    data = struct.pack("<IIIIH", 18, devicetype, 0, mask, 0x0001)
+    return ctypes.create_string_buffer(data, len(data))
+
+
+@pytest.mark.parametrize("wparam", [0x8000, 0x8004])     # DBT_DEVICEARRIVAL, ...REMOVECOMPLETE
+def test_windows_volume_message_names_its_letters(wparam: int) -> None:
+    message = volume_message("EG")
+    assert osplatform._volume_letters(wparam, ctypes.addressof(message)) == ["E:", "G:"]
+
+
+def test_windows_other_device_messages_name_no_drive() -> None:
+    port = volume_message("E", devicetype=3)                 # DBT_DEVTYP_PORT
+    assert osplatform._volume_letters(0x8000, ctypes.addressof(port)) == []
+    volume = volume_message("E")                             # with DBT_DEVNODES_CHANGED:
+    assert osplatform._volume_letters(0x0007, ctypes.addressof(volume)) == []
+    assert osplatform._volume_letters(0x8000, 0) == []
+
+
+def test_windows_drive_letters_match_however_written() -> None:
+    assert osplatform._drive_letter("e:") == osplatform._drive_letter("E:\\") == "E:"
+
+
+@pytest.fixture
+def windows(monkeypatch: pytest.MonkeyPatch) -> osplatform._DeviceWaiters:
+    """The Windows branch, with a tracker nobody feeds but the test."""
+    tracker = osplatform._DeviceWaiters(osplatform._drive_letter)
+    monkeypatch.setattr(osplatform, "LINUX", False)
+    monkeypatch.setattr(osplatform, "MACOS", False)
+    monkeypatch.setattr(osplatform, "WINDOWS", True)
+    monkeypatch.setattr(osplatform, "_window_events", lambda: tracker)
+    return tracker
+
+
+def test_windows_events_wake_the_wait_and_need_one_answer(
+        windows: osplatform._DeviceWaiters) -> None:
+    """A volume message for the drive wakes its watcher (insert and eject alike),
+    one for another drive does not, and one "no disc" answer is believed."""
+    stop = threading.Event()
+    events = osplatform.drive_events(E, stop)
+    assert isinstance(events, osplatform._WindowsEvents)
+    assert events.gone_after == 1
+    events.wait()                                      # the first pass runs at once
+    woken = waiting(events)
+    windows.changed(F)                                 # a second drive
+    assert not woken.wait(0.3)
+    windows.changed("e:")                              # a disc in (or out of) E:
+    assert woken.wait(2)
+    woken = waiting(events)                            # a swap: out, then in
+    windows.changed(E)
+    assert woken.wait(2)
+    stop.set()
+    events.close()
+    assert windows.subscribers() == 0
+
+
+def test_windows_stop_ends_the_wait(windows: osplatform._DeviceWaiters) -> None:
+    stop = threading.Event()
+    events = osplatform.drive_events(E, stop)
+    events.wait()
+    woken = waiting(events)
+    stop.set()
+    assert woken.wait(2)
+    events.close()
+
+
+def test_windows_without_the_window_the_timer_stays(
+        monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setattr(osplatform, "LINUX", False)
+    monkeypatch.setattr(osplatform, "MACOS", False)
+    monkeypatch.setattr(osplatform, "WINDOWS", True)
+
+    def no_window() -> osplatform._DeviceWaiters:
+        raise OSError("cannot create the window that receives WM_DEVICECHANGE")
+
+    monkeypatch.setattr(osplatform, "_window_events", no_window)
+    with caplog.at_level(logging.INFO, logger=osplatform.log.name):
+        events = osplatform.drive_events(E, threading.Event())
+    assert isinstance(events, osplatform._PollEvents)
+    assert "WM_DEVICECHANGE" in caplog.text
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the real window needs Windows")
+def test_windows_the_real_window_hands_a_volume_message_to_the_waiters() -> None:
+    """On Windows (CI): the hidden window is created in its own thread, and a
+    WM_DEVICECHANGE sent to it reaches the waiter of that letter only."""
+    tracker = osplatform._window_events()
+    stop = threading.Event()
+    events = osplatform._WindowsEvents(E, stop, tracker)
+    events.wait()
+    woken = waiting(events)
+    message = volume_message("E")
+    if sys.platform == "win32":     # narrows ctypes.WinDLL for pyright
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.SendMessageW.restype = ctypes.c_ssize_t
+        user32.SendMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
+                                        wintypes.LPARAM)
+        user32.SendMessageW(osplatform._window_handles[id(tracker)], 0x0219,   # WM_DEVICECHANGE
+                            0x8000, ctypes.addressof(message))             # DBT_DEVICEARRIVAL
+    assert woken.wait(5)
+    stop.set()
+    events.close()
