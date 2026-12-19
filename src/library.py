@@ -159,6 +159,7 @@ class Generator:
         self.buf_start = self.base     # virtual-file offset of buf[0]
         self.reader_pos = self.base
         self.eof = False
+        self.failed = False          # a stage exited nonzero: read() fails past the end
         self.stopped = False
         self.last_used = time.monotonic()
         self.cond = threading.Condition()
@@ -230,10 +231,12 @@ class Generator:
                 failed = self.chain.finish(KILL_WAIT)
                 with self.cond:
                     stopped = self.stopped
-                if not stopped and failed:
-                    log.warning("%s: the pipeline failed (a stage exited with an error, "
-                                "see the pipeline log)", self.path)
                 with self.cond:
+                    if not stopped and failed:
+                        self.failed = True
+                    if self.failed:
+                        log.warning("%s: the pipeline failed (a stage exited with an error, "
+                                    "see the pipeline log)", self.path)
                     self.eof = True
                     self.cond.notify_all()
                 return
@@ -297,6 +300,13 @@ class Generator:
             lo = offset - self.buf_start
             data = bytes(self.buf[max(lo, 0):max(lo, 0) + size])
         if len(data) < size and self.eof:
+            if self.failed and not self.is_loader:
+                # the pipeline died before making these bytes: an error, which the
+                # player shows. Padding would be null packets it waits behind
+                # forever (#273). An animation that died is no reason to fail: the
+                # movie takes over from it as from a played one.
+                raise OSError(errno.EIO, f"{self.path}: the pipeline failed at "
+                                 f"{clock_time(self.end / self.bytes_per_sec)}")
             # the real movie ended slightly before the computed size
             data += null_padding(offset + len(data), size - len(data))
         return data
@@ -587,6 +597,13 @@ class VirtualFile:
             gen.jump_at = offset
         jump_at = gen.jump_at
         while gen.switch_at is None:
+            if gen.eof:
+                # the movie's pipeline ended before its first keyframe here: nothing
+                # will take over from the animation. The movie's own read says
+                # whether that is the end of it or a failure (an error).
+                gen.loader = None
+                loader.stop()
+                return None
             gen.switch_at = gen.keyframe_from(offset)
             if gen.switch_at is not None:
                 log.info("%s: movie ready, %.1fs after the jump (%.1fs of animation)",

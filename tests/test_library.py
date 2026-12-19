@@ -2,7 +2,9 @@
 reads, the loading animation) and the tree of files Library builds from the
 sources. FFmpeg is replaced by a small program writing numbered TS packets,
 so every byte served can be checked against the offset it was read at."""
+import contextlib
 import copy
+import errno
 import logging
 import re
 import sys
@@ -705,6 +707,94 @@ def test_a_stage_failing_fails_the_pipeline(monkeypatch: pytest.MonkeyPatch, tmp
         assert "the pipeline failed" in caplog.text
     finally:
         gen.stop()
+
+def wait_for_eof(gen: Generator) -> None:
+    with gen.cond:
+        while not gen.eof and time.monotonic() < gen.started + 10:
+            gen.cond.wait(timeout=0.2)
+    assert gen.eof
+
+
+def test_a_pipeline_whose_stages_all_exit_0_is_not_a_failure(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A reader that reaches the end of its title exits 0 (disc_reader used to exit
+    1 there, #273): the chain has not failed, and the reads past its end still get
+    padding, as at the end of any movie."""
+    def fake_decode_ending(source: Source, start: float, output_args: list[str],
+                           filter_suffix: str = "") -> list[list[str]]:
+        t0 = float(output_args[output_args.index("-output_ts_offset") + 1])
+        return [producer(t0, b"M", duration=1.0)]            # one second, then exit 0
+
+    monkeypatch.setattr(library, "decode_command", fake_decode_ending)
+    caplog.set_level(logging.WARNING, logger="bd3d_fs")
+    vf = vfile(tmp_path)
+    assert_movie(vf.read(0, 4096), 0)
+    gen = vf.gens[0]
+    wait_for_eof(gen)
+    assert "the pipeline failed" not in caplog.text
+    assert gen.end == 500 * TS_PACKET and gen.read(0, 4096) == gen.buf[:4096]
+    assert gen.read(gen.end, 4096) == null_padding(gen.end, 4096)
+    assert vf.read(gen.end + 188, 4096) == null_padding(gen.end + 188, 4096)
+
+
+def test_a_read_past_a_failed_pipeline_is_an_error(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A pipeline that died served null packets past its end: valid TS packets the
+    player waits behind forever (#273). Now the reads there fail with EIO, which
+    the player shows as an error."""
+    def fake_decode_failing(source: Source, start: float, output_args: list[str],
+                            filter_suffix: str = "") -> list[list[str]]:
+        # ffmpeg reads the nothing it was given to the end and exits 0 (pipefail)
+        return [[sys.executable, "-c", "import sys; sys.exit(1)"],
+                [sys.executable, "-c", "import sys; sys.stdin.buffer.read()"]]
+
+    monkeypatch.setattr(library, "decode_command", fake_decode_failing)
+    vf = vfile(tmp_path)
+    with pytest.raises(OSError, match="pipeline failed") as e:
+        vf.read(0, 4096)
+    assert e.value.errno == errno.EIO
+    with pytest.raises(OSError, match="pipeline failed"):
+        vf.read(0, 188)                          # and so it stays: no pipeline restarts
+    assert len(vf.gens) == 1 and not vf.gens[0].stopped
+
+
+def test_a_failed_movie_pipeline_is_an_error_under_the_animation_too(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """While the loading animation plays, the movie's pipeline dies before its
+    first keyframe: the reads fail (EIO) instead of playing the animation forever,
+    which was the endless loader of #273 by another way."""
+    def fake_decode_failing(source: Source, start: float, output_args: list[str],
+                            filter_suffix: str = "") -> list[list[str]]:
+        return [[sys.executable, "-c", "import sys; sys.exit(1)"]]
+
+    monkeypatch.setattr(library, "decode_command", fake_decode_failing)
+    vf = vfile(tmp_path, loader="spinner.mp4")
+    with contextlib.suppress(OSError):            # animation, unless it died already
+        vf.read(0, 4096)
+    wait_for_eof(vf.gens[0])
+    with pytest.raises(OSError, match="pipeline failed") as e:
+        vf.read(0, 4096)
+    assert e.value.errno == errno.EIO and vf.gens[0].loader is None
+
+
+def test_a_failed_animation_is_only_a_missing_animation(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The loading animation is not the movie: when its pipeline dies the player
+    gets padding where it would have been, not an error, and the movie goes on."""
+    def failing_filler(vf: VirtualFile, video_input: list[str], t0: float,
+                       duration: float | None = None, extra: list[str] | None = None, *,
+                       sbs: bool = False) -> list[str]:
+        return [sys.executable, "-c", "import sys; sys.exit(1)"]
+
+    monkeypatch.setattr(VirtualFile, "filler_command", failing_filler)
+    vf = vfile(tmp_path, loader="spinner.mp4")
+    loader = Generator(vf, 0, loader=True)
+    try:
+        wait_for_eof(loader)
+        assert loader.read(0, 188) == null_padding(0, 188)
+    finally:
+        loader.stop()
+
 
 def test_a_movie_pipeline_that_cannot_start_stops_its_loader(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
