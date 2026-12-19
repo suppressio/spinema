@@ -1,9 +1,11 @@
 """procchain.ProcessChain: chaining stages without a shell, pipefail semantics
 (failed()) and stopping every process in the chain without a process group."""
 import logging
+import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Any, cast
 from unittest.mock import Mock
 
@@ -65,6 +67,38 @@ def test_a_stage_failing_fails_the_chain() -> None:
         chain.processes[-1].wait(5)
         assert chain.processes[-1].returncode == 0        # the last stage itself is fine
         assert chain.failed()
+    finally:
+        chain.stop(5)
+
+
+def test_failures_name_each_failed_stage_and_its_exit_code(tmp_path: Path) -> None:
+    """What a failed pipeline's warning says (#273): the stage, by the name a
+    person knows it by (the script an interpreter runs, else the program), and
+    how it ended. The stage that read the failed one's output to a clean exit is
+    not one of them."""
+    script = tmp_path / "disc_reader.py"
+    script.write_text("import sys\nsys.exit(2)\n")
+    chain = ProcessChain([[sys.executable, str(script)], CAT])
+    try:
+        assert chain.stdout.read() == b""
+        assert chain.finish(5) is True
+        assert chain.names == ["disc_reader.py", Path(sys.executable).name]
+        assert chain.failures() == [("disc_reader.py", 2)]
+        assert chain.exit_codes() == [2, 0]
+    finally:
+        chain.stop(5)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a stage killed by a signal is POSIX")
+def test_a_killed_stage_is_a_failure_with_its_signal() -> None:
+    """Killing a pipeline's ffmpeg by hand (the check of #273 on a real disc): the
+    warning says it was killed, and by which signal."""
+    killed = [sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"]
+    chain = ProcessChain([killed, QUIT])
+    try:
+        assert chain.stdout.read() == b""
+        assert chain.finish(5) is True
+        assert chain.failures() == [(Path(sys.executable).name, -signal.SIGTERM)]
     finally:
         chain.stop(5)
 
