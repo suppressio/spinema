@@ -47,9 +47,10 @@ class FakeStop:
 @pytest.fixture
 def fake_stop(monkeypatch: pytest.MonkeyPatch) -> FakeStop:
     """A stop that advances the fake clock, on a host with no drive events:
-    these tests go through the timer's waits (#292, #294), and udev or
-    DiskArbitration would wait for an event that never comes."""
-    for flag in ("LINUX", "MACOS"):
+    these tests go through the timer's waits (#292, #293, #294), and udev,
+    WM_DEVICECHANGE or DiskArbitration would wait for an event that never comes
+    (on the Windows runner the tests hung there until the job was cancelled)."""
+    for flag in ("LINUX", "MACOS", "WINDOWS"):
         monkeypatch.setattr(osplatform, flag, False)
     return FakeStop()
 
