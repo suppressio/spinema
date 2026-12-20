@@ -33,12 +33,33 @@ def test_report_per_drive(tmp_path: Path) -> None:
     data = read(path)
     assert data["updated"] == 1003.0
     assert data["drives"] == {
-        "/dev/sr0": {"state": "ready", "title": "Tron Legacy", "content_hash": "ABC",
+        "/dev/sr0": {"name": "/dev/sr0", "state": "ready", "title": "Tron Legacy",
+                     "content_hash": "ABC",
                      "lookup": "found", "message": None, "retrying": False,
                      "audio_langs": ["eng", "hun"], "sub_langs": ["ita"]},
-        "/dev/sr1": {"state": "empty", "title": None, "content_hash": None,
+        "/dev/sr1": {"name": "/dev/sr1", "state": "empty", "title": None, "content_hash": None,
                      "lookup": "not_run", "message": None, "retrying": False,
                      "audio_langs": [], "sub_langs": []},
+    }
+
+
+EMPTY: dict[str, object] = {"state": "empty", "title": None, "content_hash": None,
+                            "lookup": "not_run", "message": None, "retrying": False,
+                            "audio_langs": [], "sub_langs": []}
+
+
+def test_a_drive_named_for_the_user(tmp_path: Path) -> None:
+    """macOS names a drive by its IOKit path; the user reads vendor and product (#311).
+    A drive with no name given shows itself."""
+    path = tmp_path / "status.json"
+    status = StatusFile(path, pid=42, clock=lambda: 1000.0,
+                        names={"IOService:/long/IODVDServices": "QEMU QEMU CD-ROM"})
+    status.report("IOService:/long/IODVDServices", DriveReport("empty"))
+    status.report("/dev/sr0", DriveReport("empty"))
+    drives = read(path)["drives"]
+    assert drives == {
+        "IOService:/long/IODVDServices": {**EMPTY, "name": "QEMU QEMU CD-ROM"},
+        "/dev/sr0": {**EMPTY, "name": "/dev/sr0"},
     }
 
 
@@ -51,7 +72,8 @@ def test_heartbeat_rewrites_the_time_only(tmp_path: Path) -> None:
     status.heartbeat()
     data = read(path)
     assert data["updated"] == 1010.0
-    assert data["drives"] == {"E:": {"state": "error", "title": None, "content_hash": None,
+    assert data["drives"] == {"E:": {"name": "E:", "state": "error", "title": None,
+                                     "content_hash": None,
                                      "lookup": "not_run", "message": "cannot decrypt",
                                      "retrying": True, "audio_langs": [],
                                      "sub_langs": []}}

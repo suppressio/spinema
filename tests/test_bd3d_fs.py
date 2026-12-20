@@ -220,6 +220,53 @@ def test_watch_drive_does_not_retry_a_definitive_rejection(
     assert not any("attempt 2" in m for m in messages)
 
 
+def test_watch_drive_logs_the_drive_by_the_name_the_user_reads(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+        caplog: pytest.LogCaptureFixture, fake_stop: FakeStop) -> None:
+    """macOS: the log names a drive by vendor and product, not its IOKit path (#311)."""
+    path = "IOService:/AppleACPIPlatformExpert/PCI0@0/IODVDServices"
+    statuses = iter([DriveStatus.DISC])
+
+    class NoMoreStatusError(Exception):
+        pass
+
+    def status(device: str) -> DriveStatus:
+        assert device == path                  # the drive is still asked by its path
+        try:
+            return next(statuses)
+        except StopIteration:
+            raise NoMoreStatusError from None
+
+    def open_disc(device: str, langs: list[str] | None, *,
+                  lookup_enabled: bool = False) -> list[Source]:
+        raise UnsupportedDiscError("BD+ disc: not decrypted")
+
+    monkeypatch.setattr(bd3d_fs, "drive_status", status)
+    monkeypatch.setattr(bd3d_fs, "open_disc", open_disc)
+    def same(device: str) -> str:
+        return device
+
+    def readable(node: str) -> None:
+        pass
+
+    class Lib:
+        def add(self, source: Source) -> list[FileEntry]:
+            return []
+
+        def remove(self, entries: Sequence[FileEntry]) -> None:
+            pass
+
+    monkeypatch.setattr(bd3d_fs, "disc_path", same)
+    monkeypatch.setattr(bd3d_fs, "ensure_readable", readable)
+    monkeypatch.setattr(bd3d_fs.time, "monotonic", lambda: fake_stop.now)
+    with caplog.at_level(logging.INFO, logger=bd3d_fs.log.name), \
+            pytest.raises(NoMoreStatusError):
+        bd3d_fs.watch_drive(path, Lib(), None, False, StatusFile(tmp_path / "s.json"),
+                            cast("threading.Event", fake_stop), name="QEMU QEMU CD-ROM")
+    messages = [r.getMessage() for r in caplog.records]
+    assert messages and all(m.startswith("QEMU QEMU CD-ROM: ") for m in messages), messages
+
+
 def test_watch_drive_reports_to_the_status_file(monkeypatch: pytest.MonkeyPatch,
                                                tmp_path: Path, fake_stop: FakeStop) -> None:
     """#250: what the tray reads. Empty at start, scanning while a disc is opened,
@@ -550,7 +597,7 @@ def test_run_fails_when_a_watcher_dies(monkeypatch: pytest.MonkeyPatch,
                                       status_in_tmp: Path) -> None:
     # a dead watcher stops the program, instead of leaving it running deaf to its drive;
     # the status file says it is no longer running (#250)
-    def broken(*args: object) -> None:
+    def broken(*args: object, **kwargs: object) -> None:
         raise OSError("drive gone")
 
     monkeypatch.setattr(bd3d_fs, "watch_drive", broken)

@@ -28,7 +28,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from ctypes import wintypes
 from enum import Enum, auto
 from pathlib import Path
@@ -602,6 +602,19 @@ def _io_kit_drives() -> list[str]:
     not derive from one another (a DVD drive is an IODVDServices and not an
     IOCDServices, seen on macOS 14); a Blu-ray drive is expected to be an
     IOBDServices, not seen."""
+    return [path for path, _ in _io_kit_drive_entries(products=False)]
+
+
+def _io_kit_drive_products() -> dict[str, tuple[str, str]]:
+    """Vendor and product of each optical drive, by its IOKit path: the drive's
+    "Device Characteristics" ("Vendor Name", "Product Name"), what System
+    Information and drutil show (seen on macOS 14 for a virtual USB drive)."""
+    return dict(_io_kit_drive_entries(products=True))
+
+
+def _io_kit_drive_entries(*, products: bool) -> list[tuple[str, tuple[str, str]]]:
+    """(IOKit path, (vendor, product)) of each optical drive; the names are read
+    only when asked, "" when missing."""
     iokit = _framework("IOKit")
     iokit.IOServiceMatching.restype = ctypes.c_void_p
     iokit.IOServiceMatching.argtypes = [ctypes.c_char_p]
@@ -611,7 +624,8 @@ def _io_kit_drives() -> list[str]:
     iokit.IOIteratorNext.argtypes = [ctypes.c_uint32]
     iokit.IORegistryEntryGetPath.argtypes = [ctypes.c_uint32, ctypes.c_char_p, ctypes.c_char_p]
     iokit.IOObjectRelease.argtypes = [ctypes.c_uint32]
-    drives: list[str] = []
+    read = _device_characteristics(iokit) if products else None
+    drives: list[tuple[str, tuple[str, str]]] = []
     for name in _IO_KIT_DRIVE_CLASSES:
         iterator = ctypes.c_uint32(0)
         if iokit.IOServiceGetMatchingServices(0, iokit.IOServiceMatching(name),
@@ -621,11 +635,85 @@ def _io_kit_drives() -> list[str]:
             while service := iokit.IOIteratorNext(iterator):
                 path = ctypes.create_string_buffer(512)
                 if iokit.IORegistryEntryGetPath(service, b"IOService", path) == 0:
-                    drives.append(path.value.decode("utf-8", "replace"))
+                    drives.append((path.value.decode("utf-8", "replace"),
+                                   read(service) if read else ("", "")))
                 iokit.IOObjectRelease(service)
         finally:
             iokit.IOObjectRelease(iterator)
     return drives
+
+
+def _device_characteristics(iokit: Any) -> Callable[[int], tuple[str, str]]:  # noqa: ANN401
+    """A reader of a drive's vendor and product from its IOKit entry."""
+    cf = _framework("CoreFoundation")
+    ptr = ctypes.c_void_p
+    iokit.IORegistryEntryCreateCFProperty.restype = ptr
+    iokit.IORegistryEntryCreateCFProperty.argtypes = [ctypes.c_uint32, ptr, ptr, ctypes.c_uint32]
+    cf.CFStringCreateWithCString.restype = ptr
+    cf.CFStringCreateWithCString.argtypes = [ptr, ctypes.c_char_p, ctypes.c_uint32]
+    cf.CFDictionaryGetValue.restype = ptr
+    cf.CFDictionaryGetValue.argtypes = [ptr, ptr]
+    cf.CFGetTypeID.restype = ctypes.c_ulong
+    cf.CFGetTypeID.argtypes = [ptr]
+    cf.CFStringGetTypeID.restype = ctypes.c_ulong
+    cf.CFDictionaryGetTypeID.restype = ctypes.c_ulong
+    cf.CFStringGetCString.restype = ctypes.c_ubyte
+    cf.CFStringGetCString.argtypes = [ptr, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+    cf.CFRelease.argtypes = [ptr]
+
+    def text(dictionary: int, key: bytes) -> str:
+        cf_key = cf.CFStringCreateWithCString(None, key, _CF_UTF8)
+        value = cf.CFDictionaryGetValue(dictionary, cf_key)
+        cf.CFRelease(cf_key)
+        if not value or cf.CFGetTypeID(value) != cf.CFStringGetTypeID():
+            return ""
+        buf = ctypes.create_string_buffer(256)
+        if not cf.CFStringGetCString(value, buf, len(buf), _CF_UTF8):
+            return ""
+        return buf.value.decode("utf-8", "replace")
+
+    def read(service: int) -> tuple[str, str]:
+        key = cf.CFStringCreateWithCString(None, b"Device Characteristics", _CF_UTF8)
+        characteristics = iokit.IORegistryEntryCreateCFProperty(service, key, None, 0)
+        cf.CFRelease(key)
+        if not characteristics:
+            return "", ""
+        try:
+            if cf.CFGetTypeID(characteristics) != cf.CFDictionaryGetTypeID():
+                return "", ""
+            return text(characteristics, b"Vendor Name"), text(characteristics, b"Product Name")
+        finally:
+            cf.CFRelease(characteristics)
+
+    return read
+
+
+def display_names(drives: Sequence[str],
+                  products: Mapping[str, tuple[str, str]]) -> dict[str, str]:
+    """What the user reads for each drive (#311): vendor and product, spaces
+    collapsed, else the drive's own name; a name shared by identical drives gets
+    " (2)", " (3)"... in the order of `drives`."""
+    labels = {d: " ".join(" ".join(products.get(d, ("", ""))).split()) or d for d in drives}
+    seen: dict[str, int] = {}
+    names: dict[str, str] = {}
+    for d in drives:
+        n = seen[labels[d]] = seen.get(labels[d], 0) + 1
+        names[d] = labels[d] if n == 1 else f"{labels[d]} ({n})"
+    return names
+
+
+def drive_names(drives: Sequence[str]) -> dict[str, str]:
+    """The name of each drive for the user: on macOS vendor and product from IOKit,
+    where a drive is its IOKit path (about 250 characters, #311); elsewhere the
+    drive itself (/dev/sr0, D:). The drive stays the key everywhere else."""
+    if not MACOS:
+        return {d: d for d in drives}
+    try:
+        products = _io_kit_drive_products()
+    except OSError as e:
+        log.debug("drive names: IOKit not read: %s", e)
+        products = {}
+    return display_names(drives, products)
 
 
 def _drive_status_macos(device: str) -> DriveStatus:

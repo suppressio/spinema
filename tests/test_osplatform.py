@@ -1037,3 +1037,45 @@ def test_the_macos_cases_leave_linux_and_windows_names_alone(
     monkeypatch.setattr(osplatform, "MACOS", False)
     monkeypatch.setattr(osplatform, "WINDOWS", False)
     assert osplatform._names("bluray") == ["libbluray.so.4", "libbluray.so.2"]  # pyright: ignore[reportPrivateUsage]
+
+
+# ---- what the user reads for a drive (#311) ----------------------------------------
+
+_PATH_A = "IOService:/AppleACPIPlatformExpert/PCI0@0/AppleACPIPCI/SATA@1F,2/IODVDServices"
+_PATH_B = "IOService:/AppleACPIPlatformExpert/PCI0@0/AppleACPIPCI/XHC1@14/IODVDServices"
+
+
+def test_a_drive_is_shown_by_vendor_and_product() -> None:
+    names = osplatform.display_names([_PATH_A], {_PATH_A: ("HL-DT-ST ", " BD-RE  WH16NS60")})
+    assert names == {_PATH_A: "HL-DT-ST BD-RE WH16NS60"}
+
+
+def test_a_drive_without_vendor_and_product_keeps_its_path() -> None:
+    assert osplatform.display_names([_PATH_A], {}) == {_PATH_A: _PATH_A}
+    assert osplatform.display_names([_PATH_A], {_PATH_A: ("", "  ")}) == {_PATH_A: _PATH_A}
+    # one of the two read: still better than 250 characters of IOKit path
+    assert osplatform.display_names([_PATH_A], {_PATH_A: ("", "BD-RE")}) == {_PATH_A: "BD-RE"}
+
+
+def test_two_identical_drives_are_told_apart() -> None:
+    same = ("ASUS", "BW-16D1HT")
+    names = osplatform.display_names([_PATH_B, _PATH_A], {_PATH_A: same, _PATH_B: same})
+    # numbered in the order of the drives, which is list_drives()'s sorted one
+    assert names == {_PATH_B: "ASUS BW-16D1HT", _PATH_A: "ASUS BW-16D1HT (2)"}
+
+
+def test_drive_names_elsewhere_are_the_drives_themselves(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", False)
+    monkeypatch.setattr(osplatform, "_io_kit_drive_products", Mock(side_effect=AssertionError))
+    assert osplatform.drive_names(["/dev/sr0", "D:"]) == {"/dev/sr0": "/dev/sr0", "D:": "D:"}
+
+
+def test_drive_names_on_macos_read_io_kit_and_survive_its_failure(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", True)
+    monkeypatch.setattr(osplatform, "_io_kit_drive_products",
+                        lambda: {_PATH_A: ("QEMU", "QEMU CD-ROM")})
+    assert osplatform.drive_names([_PATH_A, "/dev/disk4"]) == {
+        _PATH_A: "QEMU QEMU CD-ROM", "/dev/disk4": "/dev/disk4"}
+    monkeypatch.setattr(osplatform, "_io_kit_drive_products", Mock(side_effect=OSError("no IOKit")))
+    assert osplatform.drive_names([_PATH_A]) == {_PATH_A: _PATH_A}

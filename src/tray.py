@@ -75,6 +75,8 @@ class Tray:
         self.options_text = self.controller.options_text()
         self.pending: bool = False
         self.drives = tuple(osplatform.list_drives())
+        # for the log: on macOS vendor and product, not the IOKit path (#311)
+        self.names = osplatform.drive_names(self.drives)
         self.done = threading.Event()
         self.base: Any = tray_icon.load()
         self.pystray: Any = importlib.import_module("pystray")
@@ -188,10 +190,11 @@ class Tray:
         device = eject_target(self.status, self.drives)
         if device is None:
             return
-        log.info("%s: ejecting", device)
+        shown = self.names.get(device, device)
+        log.info("%s: ejecting", shown)
         if not osplatform.eject(device):
             # Linux refuses while the disc is open (EBUSY): Spinema still reading it
-            log.warning("%s: the drive refused to eject (busy reading the disc?)", device)
+            log.warning("%s: the drive refused to eject (busy reading the disc?)", shown)
 
     def output(self) -> None:
         if self.window.visible:

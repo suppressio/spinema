@@ -5,10 +5,13 @@ the log. One JSON file next to the program's log, rewritten whole on every
 change and every HEARTBEAT seconds:
 
     {"schema": 1, "pid": 1234, "running": true, "updated": 1765100000.0,
-     "drives": {"/dev/sr0": {"state": "ready", "title": "Tron Legacy",
+     "drives": {"/dev/sr0": {"name": "/dev/sr0", "state": "ready", "title": "Tron Legacy",
                              "content_hash": "4F0C...", "lookup": "found",
                              "message": null}}}
 
+- name: the drive as the user reads it (#311): on macOS vendor and product, as
+  "HL-DT-ST BD-RE WH16NS60", where the key is the drive's IOKit path; elsewhere
+  the key itself.
 - state: "empty" (no disc), "scanning" (a disc is being opened), "ready" (its
   files are in the share), "error" (it could not be opened: `message` says why).
 - content_hash: TheDiscDB's fingerprint of the disc (lookup.content_hash), from
@@ -36,7 +39,7 @@ import os
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
@@ -88,8 +91,12 @@ class StatusFile:
     drive watcher reports from its own thread."""
 
     def __init__(self, path: Path, pid: int | None = None,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time,
+                 names: Mapping[str, str] | None = None) -> None:
         self.path = path
+        # what the user reads for a drive (osplatform.drive_names, #311); the drive
+        # itself when not given
+        self._names = dict(names or {})
         self._pid = os.getpid() if pid is None else pid
         self._clock = clock
         self._drives: dict[str, DriveReport] = {}
@@ -120,7 +127,8 @@ class StatusFile:
     def _write(self) -> None:
         data = {"schema": SCHEMA, "pid": self._pid, "running": self._running,
                 "updated": self._clock(),
-                "drives": {_clean(d): {k: _clean(v) for k, v in asdict(r).items()}
+                "drives": {_clean(d): {"name": _clean(self._names.get(d, d)),
+                                       **{k: _clean(v) for k, v in asdict(r).items()}}
                            for d, r in self._drives.items()}}
         tmp: str | None = None
         try:
