@@ -129,6 +129,7 @@ def test_a_failing_read_does_not_stop_the_program(tmp_path: Path,
     assert errno_of(lambda: fs.read("/Blu-ray/Movie.ts", 10, 0, f)) == errno.EIO
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc, which only Linux has")
 @pytest.mark.usefixtures("context")
 def test_a_read_names_the_process_that_opened_the_file(tmp_path: Path) -> None:
     # read() gets no request context: who opened the handle is remembered (#78)
@@ -154,6 +155,7 @@ def test_a_read_names_the_process_that_opened_the_file(tmp_path: Path) -> None:
     assert current_reader() == "an unknown reader"
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc, which only Linux has")
 def test_the_reader_keeps_the_whole_smbd_title(tmp_path: Path) -> None:
     # smbd's name stops at 15 characters ("smbd[192.168.68"), cutting the client's IP
     title = "smbd: client [192.168.68.65]"

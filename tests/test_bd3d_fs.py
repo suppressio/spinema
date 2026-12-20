@@ -750,6 +750,7 @@ def test_mount_point_is_created_group_writable(
 
 def test_mount_point_left_by_a_crash_says_how_to_free_it(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     monkeypatch.setattr(osplatform, "WINDOWS", False)   # Linux's own
     # a FUSE mount left by a crash: isdir() is False (ENOTCONN), mkdir says EEXIST
     mount = str(tmp_path / "Disks")
@@ -904,6 +905,7 @@ def test_require_samba_looks_in_sbin(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize("missing", [None, "samba", "fuse"])
 def test_share_dependencies(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
                             share: str, missing: str | None) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     monkeypatch.setattr(osplatform, "WINDOWS", False)   # Linux's own
     fuse = Mock()
     which = Mock(return_value=None if missing == "samba" else "/usr/sbin/smbd")
@@ -1264,6 +1266,7 @@ def test_watch_drive_waits_for_events_and_one_no_disc_is_an_eject(
     """With events there is no timer: wait() is what the watcher sleeps in, an
     answer of "no disc" is believed at once (the OS said so), the disc is opened
     at the path disc_path() names, and the events are closed at the end."""
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     statuses = iter([DriveStatus.DISC, DriveStatus.DISC, DriveStatus.EMPTY, DriveStatus.EMPTY])
     opened: list[str] = []
     events: list[str] = []
@@ -1306,6 +1309,7 @@ def test_watch_drive_retries_a_failed_disc_with_events_too(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """With events nothing wakes the watcher while a disc that failed to open
     stays in: the wait must carry the time of the next attempt, or it never comes."""
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     stop = threading.Event()
     fake = FakeEvents(stop, waits=3)
     attempts = iter([OSError("not ready"), None])

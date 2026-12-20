@@ -88,6 +88,7 @@ def _fake_glob(devices: list[str]) -> object:
 
 
 def test_pick_encoder_auto_nvenc(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pipeline, "MACOS", False)  # a Linux run on any host, the macOS runner too
     monkeypatch.setattr(pipeline.subprocess, "run", _runner({"h264_nvenc": True}))
     assert pick_encoder() == ("nvenc", "")
 
@@ -95,6 +96,7 @@ def test_pick_encoder_auto_nvenc(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_pick_encoder_auto_vaapi(monkeypatch: pytest.MonkeyPatch) -> None:
     # the NVIDIA card's render node exists but does not encode (RICK, SPN#156);
     # the next one does
+    monkeypatch.setattr(pipeline, "MACOS", False)  # a Linux run on any host, the macOS runner too
     monkeypatch.setattr(pipeline.glob, "glob",
                         _fake_glob(["/dev/dri/renderD128", "/dev/dri/renderD129"]))
     calls: list[list[str]] = []
