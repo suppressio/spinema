@@ -120,10 +120,11 @@ fi
 echo "spinema-share: [Spinema] is now $mode"
 # closing the share ends a device's connection, not its SMB session: one that
 # logged in before reconnects on that session, without the new password (#313).
-# Only for a password changed in password mode: a guest session cannot open the
-# share under "valid users". Not when nothing was closed: smbd not running yet
-# (Docker), nobody connected
-if [ -n "$new_password" ] && [ "$before" = password ] && [ -n "$closed" ]; then
-    echo "Devices already connected keep reading until they disconnect: switch them off,"
-    echo "or restart smbd (sudo systemctl restart smbd) to cut every Samba client of this PC."
+# Said of devices that logged in with a password only: a guest session cannot
+# open the share under "valid users", one from an earlier password mode (even
+# before a spell as guest, which deletes the Samba user) can. Not when nothing
+# was closed: smbd not running yet (Docker), nobody connected
+if [ -n "$new_password" ] && [ -n "$closed" ]; then
+    echo "A device that logged in with an earlier password keeps reading until it disconnects:"
+    echo "switch it off, or restart smbd (sudo systemctl restart smbd) to cut every Samba client."
 fi

@@ -176,8 +176,8 @@ def test_a_failed_close_does_not_fail_the_switch(tmp_path: Path) -> None:
     ("conf", "args", "stdin", "warns"),
     [
         (PASSWORD, ("password",), "new\n", True),         # a new password
-        # the first one: a guest session cannot open the share under valid users
-        (GUEST, ("password",), "secret\n", False),
+        # from guest: a session from an earlier password mode may still be open
+        (GUEST, ("password",), "secret\n", True),
         (PASSWORD, ("password", "--keep"), "", False),    # .deb upgrade: stays quiet
         (PASSWORD, ("guest",), "", False),
     ],
@@ -187,7 +187,7 @@ def test_a_new_password_says_connected_devices_keep_reading(
     # closing the share ends the connection, not the SMB session (#313)
     result, _ = _switch(tmp_path, conf, *args, stdin=stdin)
     assert result.returncode == 0, result.stderr
-    assert ("keep reading until they disconnect" in result.stdout) is warns, result.stdout
+    assert ("earlier password keeps reading" in result.stdout) is warns, result.stdout
 
 
 def test_no_connected_devices_to_warn_about_before_smbd_runs(tmp_path: Path) -> None:
