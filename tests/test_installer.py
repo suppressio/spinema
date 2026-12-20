@@ -279,7 +279,9 @@ def test_macos_installer_packages_and_what_it_leaves_out() -> None:
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="checks the refusal elsewhere")
 def test_macos_installer_refuses_another_system() -> None:
-    done = subprocess.run(["bash", str(MACOS_INSTALL)], capture_output=True, text=True,
+    # by full path: a bare "bash" can be WSL's on Windows (see test_deb_version)
+    bash = shutil.which("bash") or "bash"
+    done = subprocess.run([bash, str(MACOS_INSTALL)], capture_output=True, text=True,
                           check=False)
     assert done.returncode == 1
     assert "macOS only" in done.stdout + done.stderr
