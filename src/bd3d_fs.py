@@ -24,6 +24,7 @@ Requires: edge264mvc_test, ffmpeg, ffprobe; fuse3 (libfuse3) for --share samba/b
 from __future__ import annotations
 
 import argparse
+import functools
 import importlib
 import logging
 import logging.handlers
@@ -52,6 +53,7 @@ from osplatform import (
     default_temp_dir,
     disc_path,
     drive_events,
+    drive_names,
     drive_status,
     ensure_readable,
     is_disc_device,
@@ -151,7 +153,8 @@ def ready_report(found: list[Source]) -> DriveReport:
 
 
 def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
-                lookup_enabled: bool, status_file: StatusFile, stop: threading.Event) -> None:
+                lookup_enabled: bool, status_file: StatusFile, stop: threading.Event,
+                *, name: str | None = None) -> None:
     """A movie appears when a disc is inserted and disappears when it is ejected;
     the status file (#250) follows along.
 
@@ -167,14 +170,16 @@ def watch_drive(device: str, library: Shelf, audio_langs: list[str] | None,
     events = drive_events(device, stop)
     try:
         _watch_drive_changes(device, library, audio_langs, lookup_enabled, status_file,
-                             stop, events)
+                             stop, events, name or device)
     finally:
         events.close()
 
 
 def _watch_drive_changes(device: str, library: Shelf, audio_langs: list[str] | None,
                          lookup_enabled: bool, status_file: StatusFile,
-                         stop: threading.Event, events: DriveEvents) -> None:
+                         stop: threading.Event, events: DriveEvents, shown: str) -> None:
+    """shown: the drive as the log names it (osplatform.drive_names, #311); the
+    drive itself is what is asked and reported."""
     entries: list[FileEntry] = []
     state = "empty"                  # empty -> loaded / failed -> (eject) -> empty
     gone = attempts = 0
@@ -186,7 +191,7 @@ def _watch_drive_changes(device: str, library: Shelf, audio_langs: list[str] | N
         generation = media_generation(device) if state != "empty" else None
         changed = None not in (generation, seen) and generation != seen
         if state != "empty" and (gone >= events.gone_after or changed):
-            log.info("%s: %s", device, "disc ejected" if gone >= events.gone_after
+            log.info("%s: %s", shown, "disc ejected" if gone >= events.gone_after
                      else "disc changed")
             with library_changing:
                 if stop.is_set():        # main() stops and drops every file itself
@@ -199,7 +204,7 @@ def _watch_drive_changes(device: str, library: Shelf, audio_langs: list[str] | N
         if status == DriveStatus.DISC and (state == "empty" or retry):
             attempts += 1
             opened_at = disc_path(device)    # once: the disc may be gone before the error
-            log.info("%s: %s", device, "disc inserted, opening it" if state == "empty"
+            log.info("%s: %s", shown, "disc inserted, opening it" if state == "empty"
                      else f"opening it again (attempt {attempts} of {OPEN_ATTEMPTS})")
             status_file.report(device, DriveReport("scanning"))
             # read before the disc is opened: a swap while it is read must still
@@ -219,21 +224,21 @@ def _watch_drive_changes(device: str, library: Shelf, audio_langs: list[str] | N
             except Exception as e:  # noqa: BLE001
                 # pathless (AACS) and path-bearing ("no title found", CSS) errors alike
                 reason = str(e).removeprefix(f"{opened_at}: ")
-                log.info("%s: %s", device, reason)
+                log.info("%s: %s", shown, reason)
                 if isinstance(e, UnsupportedDiscError):
                     # a definitive rejection (e.g. BD+ this program cannot decrypt), not a
                     # slow or flaky drive: retrying would only repeat the same rejection
                     attempts = OPEN_ATTEMPTS
                 state, retry_at = "failed", time.monotonic() + RETRY_AFTER
                 if attempts >= OPEN_ATTEMPTS:
-                    log.info("%s: giving up: eject and reinsert the disc to try again", device)
+                    log.info("%s: giving up: eject and reinsert the disc to try again", shown)
                 status_file.report(device, DriveReport("error", message=reason,
                                                        retrying=attempts < OPEN_ATTEMPTS))
             else:
                 # outside the try: a problem reporting is not a disc that failed to open
                 status_file.report(device, ready_report(found))
         elif status == DriveStatus.UNKNOWN:
-            log.debug("%s: drive status %s, ignored", device, status)
+            log.debug("%s: drive status %s, ignored", shown, status)
         # an event wakes it for a change; what it must do by itself is another
         # attempt at a disc that failed to open, once RETRY_AFTER is over, and
         # asking again a drive that answered "not ready" (#282): a disc just put
@@ -297,12 +302,21 @@ def watch_end_of_input(stop: threading.Event, environ: Mapping[str, str] | None 
     return True
 
 
+def announce_drives(drives: list[str]) -> dict[str, str]:
+    """One "watching" line per drive, by the name the user reads (on macOS vendor
+    and product, #311); returns those names."""
+    names = drive_names(drives)
+    for device in drives:
+        log.info("watching %s: insert a disc", names[device])
+    return names
+
+
 def run(tree: Tree, library: Library, drives: list[str], audio_langs: list[str] | None,
-        use_fuse: bool, lookup_enabled: bool) -> None:
+        use_fuse: bool, lookup_enabled: bool, names: Mapping[str, str] | None = None) -> None:
     stop = threading.Event()
     # the tray's view of this run (#250): written from now on, marked stopped on the
     # way out, however run() ends
-    status = StatusFile(status_file_path())
+    status = StatusFile(status_file_path(), names=names)
     failed: list[Exception] = []
 
     def worker(target: Callable[..., None], *args: object) -> None:
@@ -321,8 +335,9 @@ def run(tree: Tree, library: Library, drives: list[str], audio_langs: list[str] 
                threading.Thread(target=worker, args=(status_heartbeat, status), daemon=True,
                                 name="status heartbeat")]
     threads += [threading.Thread(target=worker,
-                                 args=(watch_drive, device, library, audio_langs, lookup_enabled,
-                                       status),
+                                 args=(functools.partial(watch_drive,
+                                                         name=(names or {}).get(device)),
+                                       device, library, audio_langs, lookup_enabled, status),
                                  daemon=True, name=device)
                 for device in drives]
     for t in threads:
@@ -614,8 +629,7 @@ def main() -> None:
         lib.add(source)
     if not tree.files() and not drives:
         raise SystemExit("no source found")
-    for device in drives:
-        log.info("watching %s: insert a disc", device)
+    names = announce_drives(drives)
 
     if use_fuse:
         require_fuse(share)
@@ -635,7 +649,7 @@ def main() -> None:
                          "stop it, or try a different --http-port)"
                          if args.http_port == 8200 else "")
                 raise SystemExit(f"DLNA: cannot start on port {args.http_port}: {e}{hint}") from e
-        run(tree, lib, drives, audio_langs, use_fuse, lookup_enabled)
+        run(tree, lib, drives, audio_langs, use_fuse, lookup_enabled, names)
     except KeyboardInterrupt:
         pass
     finally:
