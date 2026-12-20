@@ -794,6 +794,7 @@ A drive's disc is not a device until it is in: macOS creates `/dev/diskN` when a
 |---|---|
 | A disc appears as a disk with `DAMediaKind = IOCDMedia` (DVD: `IODVDMedia`, Blu-ray: `IOBDMedia`, the last two expected, not seen), `DAMediaWhole = 1`, `DAMediaRemovable = 1`; its partitions, hard disks and USB sticks (`IOMedia`) are other disks | verified for the CD kind |
 | `DADevicePath` of the disc is the IOKit path of the drive (`IOService:/…/IODVDServices`), the same string `IORegistryEntryGetPath` gives for the drive, which exists with no disc in it | verified |
+| The drive's IOKit entry has a `Device Characteristics` dictionary with `Vendor Name` and `Product Name` (`QEMU`, `QEMU CD-ROM` for a virtual USB drive), read with a disc in (not tried on the empty drive); Spinema shows a drive by them (#311) | verified (macOS 14.8.9 VM, virtual drive only) |
 | `DiskArbitration` reports every disk already present when the callbacks are registered, then each change | verified |
 | `diskutil eject` (Spinema's eject) gives a `DISAPPEARED` with the description still readable; the disc coming back gives an `APPEARED` | verified |
 | A DVD drive is an `IODVDServices` and **not** an `IOCDServices`: one IOKit match per class (CD, DVD, BD) is needed | verified for DVD; BD is expected to be `IOBDServices`, not seen |
