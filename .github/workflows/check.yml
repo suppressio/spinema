@@ -22,8 +22,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS (#258) on every push to next and main (#325: a merge, and gop
-        # release's push to main), on a PR labelled macos or to main, and on a
+        # macOS (#258) on every push to next and main (#325: a merge, and the
+        # release push to main), on a PR labelled macos or to main, and on a
         # manual run. Not on every PR: its runner can wait in the queue until
         # GitHub cancels the job, and a push holds no one back
         os: ${{ fromJSON((github.event_name == 'workflow_dispatch'
