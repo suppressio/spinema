@@ -820,8 +820,59 @@ def test_require_samba_on_windows_needs_no_smbd(monkeypatch: pytest.MonkeyPatch)
     which = Mock(return_value=None)
     monkeypatch.setattr(osplatform, "WINDOWS", True)
     monkeypatch.setattr(bd3d_fs.shutil, "which", which)
-    bd3d_fs.require_samba("samba")
+    bd3d_fs.require_samba("samba", "C:/Spinema/share/Disks")
     which.assert_not_called()
+
+
+@pytest.mark.parametrize("listening", [True, False])
+def test_require_samba_on_macos_names_file_sharing_and_never_refuses(
+        monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+        listening: bool) -> None:
+    # macOS shares with File Sharing (#309): Apple's /usr/sbin/smbd says nothing
+    which = Mock(return_value=None)
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
+    monkeypatch.setattr(osplatform, "MACOS", True)
+    monkeypatch.setattr(bd3d_fs.shutil, "which", which)
+    monkeypatch.setattr(osplatform, "smb_server_listening", lambda: listening)
+    with caplog.at_level(logging.INFO, logger=bd3d_fs.log.name):
+        bd3d_fs.require_samba("samba", "/Users/me/Spinema/Disks")
+    which.assert_not_called()
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "File Sharing" in text and "/Users/me/Spinema" in text
+    for linux in ("apt", "install.sh", "smbd"):
+        assert linux not in text, linux
+    if listening:
+        assert all(r.levelno == logging.INFO for r in caplog.records)
+    else:
+        assert any(r.levelno == logging.WARNING and "is off" in r.getMessage()
+                   for r in caplog.records)
+        assert "System Settings" in text
+
+
+def test_smb_server_listening_asks_the_local_port_445(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, int]] = []
+
+    class FakeSocket:
+        def __init__(self, result: int) -> None:
+            self.result = result
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            pass
+
+        def settimeout(self, _: float) -> None:
+            pass
+
+        def connect_ex(self, address: tuple[str, int]) -> int:
+            calls.append(address)
+            return self.result
+
+    for result, expected in ((0, True), (61, False)):
+        monkeypatch.setattr(osplatform.socket, "socket", lambda r=result: FakeSocket(r))
+        assert osplatform.smb_server_listening() is expected
+    assert calls == [("127.0.0.1", 445)] * 2
 
 
 def test_require_fuse_without_winfsp_says_to_install_it(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -839,10 +890,11 @@ def test_require_fuse_without_winfsp_says_to_install_it(monkeypatch: pytest.Monk
 def test_require_samba_looks_in_sbin(monkeypatch: pytest.MonkeyPatch) -> None:
     # Debian: smbd is in /usr/sbin, and a normal user's PATH has no sbin
     monkeypatch.setattr(osplatform, "WINDOWS", False)
+    monkeypatch.setattr(osplatform, "MACOS", False)
     which = Mock(return_value="/usr/sbin/smbd")
     monkeypatch.setenv("PATH", os.pathsep.join(["/usr/local/bin", "/usr/bin", "/bin"]))
     monkeypatch.setattr(bd3d_fs.shutil, "which", which)
-    bd3d_fs.require_samba("samba")
+    bd3d_fs.require_samba("samba", "/srv/spinema/Disks")
     path = which.call_args.kwargs["path"].split(os.pathsep)
     assert path[:3] == ["/usr/local/bin", "/usr/bin", "/bin"]
     assert {"/usr/sbin", "/sbin"} <= set(path)

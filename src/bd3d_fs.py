@@ -16,7 +16,8 @@ mount, no Samba), for players that browse a media server (dlna.py).
 Usage:
     python3 bd3d_fs.py [--mount /srv/spinema/Disks] ~/Videos/3D [more MKVs or folders...]
     python3 bd3d_fs.py                      # no source: watch every /dev/sr* found
-Unmount: Ctrl+C (or fusermount3 -u /srv/spinema/Disks)
+Unmount: Ctrl+C (if the mount stays: fusermount3 -u on Linux, umount -f on macOS,
+as osplatform.force_unmount() does; on Windows it goes with the process)
 
 Requires: edge264mvc_test, ffmpeg, ffprobe; fuse3 (libfuse3) for --share samba/both
 (fuse_fs.py, through the vendored mfusepy.py)
@@ -376,8 +377,21 @@ def require_fuse(share: str) -> None:
                          f"({e}): {osplatform.fuse_install_hint(share)}") from e
 
 
-def require_samba(share: str) -> None:
+def require_samba(share: str, mount: str) -> None:
+    """The SMB server that will share `mount`'s folder. Linux: Samba, with the
+    smb.conf the installer writes. Windows: its own server. macOS: File Sharing
+    (#309); Apple ships its own smbd, which says nothing about sharing, so ask
+    whether the server listens, and only say what to do: it may be turned on later."""
     if osplatform.WINDOWS:       # Windows' own SMB server shares the files
+        return
+    if osplatform.MACOS:
+        folder = str(Path(mount).parent)
+        if osplatform.smb_server_listening():
+            log.info("sharing through macOS File Sharing: share %s there, read-only", folder)
+        else:
+            log.warning("macOS File Sharing is off: no device can open the files. Turn it on in "
+                        "System Settings > General > Sharing > File Sharing and add %s, "
+                        "read-only (or use --share dlna)", folder)
         return
     # smbd lives in /usr/sbin, which Debian leaves out of a normal user's PATH
     path = os.pathsep.join([os.environ.get("PATH", os.defpath), "/usr/sbin", "/sbin"])
@@ -633,7 +647,7 @@ def main() -> None:
 
     if use_fuse:
         require_fuse(share)
-        require_samba(share)
+        require_samba(share, mount)
         prepare_mount_point(mount)
         import fuse_fs  # noqa: PLC0415
         fuse_fs.mount(tree, mount)
