@@ -50,6 +50,7 @@ def test_drive_status_maps_the_ioctl_result(monkeypatch: pytest.MonkeyPatch, tmp
                     reason="fcntl is POSIX only; Windows gets its own drive check (#10)")
 def test_drive_status_ioctl_failure_is_unknown(monkeypatch: pytest.MonkeyPatch,
                                                tmp_path: Path) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     def fail(fd: int, request: int, arg: int) -> int:
         raise OSError("drive busy")
 
@@ -139,6 +140,7 @@ def test_media_generation_linux_is_the_last_change_time(monkeypatch: pytest.Monk
 @pytest.mark.skipif(sys.platform == "win32",
                     reason="fcntl is POSIX only; Windows reads its own counter (#282)")
 def test_media_generation_linux_unknown(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     def fail(fd: int, request: int, arg: bytes) -> bytes:
         raise OSError("ENOSYS: a kernel before 5.16, or a drive that cannot tell")
 
@@ -845,6 +847,7 @@ def test_eject_linux_unmounts_the_desktops_automount_first(monkeypatch: pytest.M
 @pytest.mark.skipif(sys.platform == "win32", reason="fcntl is POSIX only")
 def test_eject_linux_still_mounted_is_false(monkeypatch: pytest.MonkeyPatch,
                                             tmp_path: Path) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     device = tmp_path / "sr0"
     device.touch()
     monkeypatch.setattr(osplatform, "LINUX", True)
@@ -869,6 +872,7 @@ def test_mounted_reads_the_mount_table(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="fcntl is POSIX only")
 def test_eject_linux_failure_is_false(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     def fail(fd: int, request: int, arg: int = 0) -> int:
         raise OSError("drive busy")
 
