@@ -1287,12 +1287,12 @@ def _makemkv_library() -> Path | None:
 def load_makemkv() -> None:
     """Windows and macOS: load MakeMKV's libmmbd, for the attempt that decrypts
     with MakeMKV. libbluray falls back to it by module name when libaacs cannot
-    decrypt (aacs.c). On Windows LIBAACS_PATH set from here would not reach it
-    (libbluray's msvcrt does not see what Python's ucrt sets); on macOS the file
-    is not in a place dlopen searches, and loading it by its full path makes
-    dlopen("libmmbd.dylib"), its install name, find it (seen on macOS 14). Not
-    loaded before that attempt, so a disc libaacs opens never touches MakeMKV,
-    and the log names the right backend. On Linux libbluray finds libmmbd by itself."""
+    decrypt (aacs.c). Loaded here, not named through LIBAACS_PATH: one way for
+    Windows and macOS, where the file is not in a place the loader searches
+    (on macOS, loading it by its full path makes dlopen("libmmbd.dylib"), its
+    install name, find it: seen on macOS 14). Not loaded before that attempt, so
+    a disc libaacs opens never touches MakeMKV, and the log names the right
+    backend. On Linux libbluray finds libmmbd by itself."""
     path = _makemkv_library()
     if path is None or path in _makemkv_loaded:
         return
@@ -1381,13 +1381,17 @@ def relaunch_with_library_path() -> None:
     set (mac_fallback_library_path). dyld reads the variable when the process
     starts: set from Python later it does nothing (seen on macOS 14), and a
     library with an absolute install name, as Homebrew's, is not found by its
-    short name even when loaded (same check). The pipeline processes inherit it."""
+    short name even when loaded (same check). The pipeline processes inherit it.
+    The marker holds the process id, which execve keeps: only the process that
+    started again takes it as its own, and it is taken out of the environment
+    then, so that a Spinema started later from there relaunches too (#310)."""
     if not MACOS:
         return
-    if os.environ.get(_RELAUNCHED):
+    if os.environ.pop(_RELAUNCHED, None) == str(os.getpid()):
         if _FALLBACK not in os.environ:
             # dyld drops DYLD_* for a protected or hardened interpreter: no loop (the
-            # marker stays), only the Homebrew libraries libbluray loads by itself are missed
+            # marker is this process's), only the Homebrew libraries libbluray loads
+            # by itself are missed
             log.warning("%s was dropped at launch: libaacs and libdvdcss from Homebrew "
                         "may not be found", _FALLBACK)
         return
@@ -1395,8 +1399,11 @@ def relaunch_with_library_path() -> None:
     if value is None:
         return
     try:
-        # sys.orig_argv keeps the interpreter's own flags (-X utf8, -u, -W)
-        os.execve(sys.executable, sys.orig_argv, {**os.environ, _FALLBACK: value, _RELAUNCHED: "1"})  # noqa: S606
+        # sys.orig_argv keeps the interpreter's own flags (-X utf8, -u, -W); argv[0] is
+        # the interpreter run, not what was typed, so no PATH lookup happens again
+        args = [sys.executable, *sys.orig_argv[1:]]
+        os.execve(sys.executable, args, {**os.environ, _FALLBACK: value,  # noqa: S606
+                                         _RELAUNCHED: str(os.getpid())})
     except OSError as e:
         log.warning("cannot start again with %s: %s", _FALLBACK, e)
 

@@ -223,14 +223,38 @@ def test_relaunch_with_the_library_path_once(mac: Path, monkeypatch: pytest.Monk
     assert len(calls) == 1
     path, args, env = calls[0]
     assert path == osplatform.sys.executable
-    assert args == started                       # the interpreter's own flags kept
+    # argv[0] is the interpreter run, not what was typed (#310): no PATH or working
+    # directory lookup between the two starts; the interpreter's own flags kept
+    assert args == [osplatform.sys.executable, "-u", "bd3d_fs.py", "--share", "dlna"]
     assert env["HOME"] == os.environ["HOME"]     # and the rest of the environment
     assert env["DYLD_FALLBACK_LIBRARY_PATH"].startswith("/opt/homebrew/lib:")
-    assert env["SPINEMA_RELAUNCHED"] == "1"
-    # the second start (the variable is there) does nothing
-    monkeypatch.setenv("SPINEMA_RELAUNCHED", "1")
+    # execve keeps the process id: the marker names the process that started again
+    assert env["SPINEMA_RELAUNCHED"] == str(os.getpid())
+    # the second start (same process, the variable is there) does nothing, and
+    # takes the marker out, so that nothing it starts inherits it
+    monkeypatch.setenv("SPINEMA_RELAUNCHED", str(os.getpid()))
+    monkeypatch.setenv("DYLD_FALLBACK_LIBRARY_PATH", env["DYLD_FALLBACK_LIBRARY_PATH"])
     osplatform.relaunch_with_library_path()
     assert len(calls) == 1
+    assert "SPINEMA_RELAUNCHED" not in os.environ
+
+
+def test_a_marker_from_another_process_does_not_stop_the_relaunch(
+        mac: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Spinema started from the environment of an earlier one (#310): its marker
+    names another process, so this one still starts again with the library path."""
+    calls: list[dict[str, str]] = []
+
+    def execve(path: str, args: list[str], env: dict[str, str]) -> None:
+        calls.append(env)
+
+    monkeypatch.setattr(osplatform.os, "execve", execve)
+    monkeypatch.setattr(osplatform.os.path, "isdir", yes)
+    monkeypatch.delenv("DYLD_FALLBACK_LIBRARY_PATH", raising=False)
+    for stale in ("1", str(os.getpid() + 1)):
+        monkeypatch.setenv("SPINEMA_RELAUNCHED", stale)
+        osplatform.relaunch_with_library_path()
+    assert [env["SPINEMA_RELAUNCHED"] for env in calls] == [str(os.getpid())] * 2
 
 
 def test_relaunch_is_for_macos_only(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -350,7 +374,7 @@ def test_relaunch_says_when_dyld_dropped_the_variable(
         mac: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     """A protected or hardened interpreter loses DYLD_* at launch: the marker stops
     a loop and the log says why Homebrew's libraries may be missing."""
-    monkeypatch.setenv("SPINEMA_RELAUNCHED", "1")
+    monkeypatch.setenv("SPINEMA_RELAUNCHED", str(os.getpid()))
     monkeypatch.delenv("DYLD_FALLBACK_LIBRARY_PATH", raising=False)
     monkeypatch.setattr(osplatform.os, "execve", pytest.fail)
     osplatform.relaunch_with_library_path()
