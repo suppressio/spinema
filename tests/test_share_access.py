@@ -176,7 +176,8 @@ def test_a_failed_close_does_not_fail_the_switch(tmp_path: Path) -> None:
     ("conf", "args", "stdin", "warns"),
     [
         (PASSWORD, ("password",), "new\n", True),         # a new password
-        (GUEST, ("password",), "secret\n", True),         # the first one
+        # the first one: a guest session cannot open the share under valid users
+        (GUEST, ("password",), "secret\n", False),
         (PASSWORD, ("password", "--keep"), "", False),    # .deb upgrade: stays quiet
         (PASSWORD, ("guest",), "", False),
     ],
