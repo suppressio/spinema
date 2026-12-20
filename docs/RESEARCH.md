@@ -805,13 +805,13 @@ The watcher wakes on these events and then asks `drive_status()` once, which rea
 
 ## Linux drive events: udev
 
-> Recorded on 2026-12-20 for [#292](https://github.com/suppressio/spinema/issues/292) on a Debian testing PC (RICK) with three optical drives (`/dev/sr0`-`sr2`), udev from systemd. The event path below is read from the kernel and libudev documentation and checked against fakes in the unit tests; a disc put in or taken out by hand while Spinema waited was **not** run in this session.
+> Recorded on 2026-12-20 for [#292](https://github.com/suppressio/spinema/issues/292) on a Debian testing PC with three optical drives (`/dev/sr0`-`sr2`), udev from systemd. The event path below is read from the kernel and libudev documentation and checked against fakes in the unit tests; a disc put in or taken out by hand while Spinema waited was **not** run in this session.
 
 On Linux the watcher used to ask every drive for its state every 3 s (`CDROM_DRIVE_STATUS`). It now sleeps on udev instead and asks the drive once per event, as macOS does with DiskArbitration.
 
 | Observed / relied on | Rests on |
 |---|---|
-| The kernel checks a removable drive for a disc by itself and sends a `change` uevent with `DISK_MEDIA_CHANGE=1` when it finds one put in or taken out. How often: the drive's `events_poll_msecs`, or when that is `-1` the block module's `events_dfl_poll_msecs`. On RICK: `-1` for each drive, default `2000` ms, `events` = `media_change eject_request` | values: verified (`/sys/class/block/srN/`, `/sys/module/block/parameters/`); the uevent: kernel documentation (`block/disk-events.c`), not observed here |
+| The kernel checks a removable drive for a disc by itself and sends a `change` uevent with `DISK_MEDIA_CHANGE=1` when it finds one put in or taken out. How often: the drive's `events_poll_msecs`, or when that is `-1` the block module's `events_dfl_poll_msecs`. On that PC: `-1` for each drive, default `2000` ms, `events` = `media_change eject_request` | values: verified (`/sys/class/block/srN/`, `/sys/module/block/parameters/`); the uevent: kernel documentation (`block/disk-events.c`), not observed here |
 | With polling at `0` the kernel does not look by itself, so no event would come for a disc put in by hand: `drive_events()` then keeps the 3 s timer and logs why | inferred from the above |
 | udev's daemon passes each kernel event on, after its rules, on the `udev` netlink source; `libudev` reads it (`udev_monitor_new_from_netlink`, filter on subsystem `block`, the monitor's file descriptor in `select`). libudev is called through `ctypes`: `libudev.so.1` is part of every system with udev, `pyudev` would be one more package for users | libudev API (`libudev(3)`); the reader thread checked with a fake libudev over a pipe |
 | No udev daemon (no `/run/udev/control`, as in a container), no `libudev.so.1`, or polling off: the log says which, and the watcher asks the drive every 3 s as before | unit tests |
@@ -827,7 +827,7 @@ An event is believed at once (`gone_after = 1`). A drive that answers "not ready
 
 ## Windows drive events: WM_DEVICECHANGE
 
-> Recorded on 2026-12-20 for [#293](https://github.com/suppressio/spinema/issues/293) on the `win11` virtual machine (Windows 11, Python 3.13) with RICK's drive passed through as `E:`. No disc was put in or taken out by hand.
+> Recorded on 2026-12-20 for [#293](https://github.com/suppressio/spinema/issues/293) on the `win11` virtual machine (Windows 11, Python 3.13) with that PC's drive passed through as `E:`. No disc was put in or taken out by hand.
 
 On Windows the watcher used to ask the drive every 3 s (`IOCTL_STORAGE_CHECK_VERIFY`). It now sleeps until Windows says that a volume arrived or went, and asks the drive once per message.
 

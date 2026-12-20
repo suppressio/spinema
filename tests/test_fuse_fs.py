@@ -158,8 +158,8 @@ def test_a_read_names_the_process_that_opened_the_file(tmp_path: Path) -> None:
 @pytest.mark.skipif(sys.platform != "linux", reason="reads /proc, which only Linux has")
 def test_the_reader_keeps_the_whole_smbd_title(tmp_path: Path) -> None:
     # smbd's name stops at 15 characters ("smbd[192.168.68"), cutting the client's IP
-    title = "smbd: client [192.168.68.65]"
-    smbd = tmp_path / "smbd[192.168.68.65]"
+    title = "smbd: client [192.168.1.20]"
+    smbd = tmp_path / "smbd[192.168.1.20]"
     smbd.symlink_to("/bin/cat")
     cmd = ["bash", "-c", f'exec -a "{title}" "{smbd}"']
     with subprocess.Popen(cmd, stdin=subprocess.PIPE) as p:

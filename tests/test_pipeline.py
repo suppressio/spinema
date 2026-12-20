@@ -94,7 +94,7 @@ def test_pick_encoder_auto_nvenc(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_pick_encoder_auto_vaapi(monkeypatch: pytest.MonkeyPatch) -> None:
-    # the NVIDIA card's render node exists but does not encode (RICK, SPN#156);
+    # the NVIDIA card's render node exists but does not encode (the test PC, SPN#156);
     # the next one does
     monkeypatch.setattr(pipeline, "MACOS", False)  # a Linux run on any host, the macOS runner too
     monkeypatch.setattr(pipeline.glob, "glob",

@@ -265,7 +265,7 @@ def _process(tid: int) -> str:
     one per client. FUSE gives the id of the calling thread: its process (Tgid)
     is what smbstatus shows. Name in status stops at 15 characters, which cuts
     smbd's client IP: then the process title is used ("smbd: client
-    [192.168.68.65]"), capped, as for any other process it is its whole argv.
+    [192.168.1.20]"), capped, as for any other process it is its whole argv.
     Windows has no /proc: just the pid (4, "System", for its SMB server)."""
     try:
         with open(f"/proc/{tid}/status") as f:
