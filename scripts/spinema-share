@@ -117,3 +117,9 @@ if { [ "$before" != "$mode" ] || [ -n "$new_password" ]; } && command -v smbcont
     smbcontrol smbd close-share Spinema >/dev/null 2>&1 || true
 fi
 echo "spinema-share: [Spinema] is now $mode"
+# closing the share ends a device's connection, not its SMB session: one that
+# logged in before reconnects on that session, without the new password (#313)
+if [ -n "$new_password" ]; then
+    echo "Devices already connected keep reading until they disconnect: switch them off,"
+    echo "or restart smbd (sudo systemctl restart smbd) to cut every Samba client of this PC."
+fi
