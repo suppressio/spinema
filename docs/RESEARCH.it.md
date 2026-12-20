@@ -794,6 +794,7 @@ Il disco di un lettore non è un dispositivo finché non è dentro: macOS crea `
 |---|---|
 | Un disco compare come un disk con `DAMediaKind = IOCDMedia` (DVD: `IODVDMedia`, Blu-ray: `IOBDMedia`, gli ultimi due attesi, non visti), `DAMediaWhole = 1`, `DAMediaRemovable = 1`; le sue partizioni, i dischi rigidi e le chiavette (`IOMedia`) sono altri disk | verificato per il tipo CD |
 | `DADevicePath` del disco è il percorso IOKit del lettore (`IOService:/…/IODVDServices`), la stessa stringa che `IORegistryEntryGetPath` dà per il lettore, che esiste anche senza disco | verificato |
+| La voce IOKit del lettore ha un dizionario `Device Characteristics` con `Vendor Name` e `Product Name` (`QEMU`, `QEMU CD-ROM` per un lettore USB virtuale), letto con un disco inserito (non provato a lettore vuoto); Spinema mostra un lettore con questi (#311) | verificato (VM macOS 14.8.9, solo lettore virtuale) |
 | DiskArbitration riporta ogni disk già presente quando si registrano i callback, poi ogni cambiamento | verificato |
 | `diskutil eject` (l'espulsione di Spinema) dà un `DISAPPEARED` con la descrizione ancora leggibile; il disco che torna dà un `APPEARED` | verificato |
 | Un lettore DVD è un `IODVDServices` e **non** un `IOCDServices`: serve una ricerca IOKit per classe (CD, DVD, BD) | verificato per DVD; per BD ci si aspetta `IOBDServices`, non visto |
