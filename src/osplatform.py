@@ -21,6 +21,7 @@ import os
 import platform
 import re
 import select
+import socket
 import stat
 import string
 import struct
@@ -1440,6 +1441,15 @@ def fuse_owner() -> tuple[int, int]:
     if WINDOWS or sys.platform == "win32":
         return -1, -1
     return os.getuid(), os.getgid()
+
+
+def smb_server_listening() -> bool:
+    """Whether an SMB server takes connections on this machine (TCP 445). On
+    macOS this is File Sharing: launchd holds the port while it is on and starts
+    smbd on the first connection, so smbd's process says nothing (#309)."""
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        return probe.connect_ex(("127.0.0.1", 445)) == 0
 
 
 def force_unmount(mount_point: str) -> None:
