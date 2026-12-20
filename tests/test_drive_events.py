@@ -215,12 +215,13 @@ class RecordingStop:
 
 
 def test_without_events_the_wait_is_the_old_poll(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Windows keeps asking every 3 s until its own events exist (#293), and so
-    does Linux where none can come: both need two "no disc" answers in a row.
-    The flags are pinned: on a host with a drive and udev the Linux branch of
-    drive_events() would ask that host's kernel and daemon."""
+    """Where no events can come, the drive is asked every 3 s, and an eject is
+    two "no disc" answers in a row. The flags are pinned: on a host with a drive
+    and udev, or on Windows (#293), drive_events() would wait for that host's
+    events, which never come in a test."""
     monkeypatch.setattr(osplatform, "MACOS", False)
     monkeypatch.setattr(osplatform, "LINUX", False)
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
     stop = RecordingStop()
     events = osplatform.drive_events("/dev/sr0", stop)  # pyright: ignore[reportArgumentType]
     events.wait()
