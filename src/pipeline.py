@@ -123,7 +123,7 @@ def _test_encode(encoder: str, *, vaapi_device: str = "") -> bool:
 def _vaapi_device_that_works() -> str | None:
     """The first /dev/dri/renderD* that actually encodes h264_vaapi: on a
     machine with both an Intel and an NVIDIA GPU, the NVIDIA render node
-    exists but its VA driver does not encode (seen on RICK, SPN#156)."""
+    exists but its VA driver does not encode (seen on the test PC, SPN#156)."""
     for device in sorted(glob.glob("/dev/dri/renderD*")):
         if _test_encode("vaapi", vaapi_device=device):
             return device
