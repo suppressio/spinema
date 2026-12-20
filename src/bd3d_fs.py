@@ -39,7 +39,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TextIO, override
 
 import osplatform
@@ -385,7 +385,7 @@ def require_samba(share: str, mount: str) -> None:
     if osplatform.WINDOWS:       # Windows' own SMB server shares the files
         return
     if osplatform.MACOS:
-        folder = str(Path(mount).parent)
+        folder = str(PurePosixPath(mount).parent)  # a macOS path on any host the tests run on
         if osplatform.smb_server_listening():
             log.info("sharing through macOS File Sharing: share %s there, read-only", folder)
         else:
