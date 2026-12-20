@@ -187,3 +187,10 @@ def test_a_new_password_says_connected_devices_keep_reading(
     result, _ = _switch(tmp_path, conf, *args, stdin=stdin)
     assert result.returncode == 0, result.stderr
     assert ("keep reading until they disconnect" in result.stdout) is warns, result.stdout
+
+
+def test_no_connected_devices_to_warn_about_before_smbd_runs(tmp_path: Path) -> None:
+    # Docker sets the password before starting smbd: the close fails, nobody is connected
+    result, _ = _switch(tmp_path, GUEST, "password", stdin="secret\n", smbcontrol_fails=True)
+    assert result.returncode == 0, result.stderr
+    assert "keep reading" not in result.stdout
