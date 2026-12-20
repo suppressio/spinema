@@ -1225,6 +1225,7 @@ def test_bluray_all_on_opens_disc_once(monkeypatch: pytest.MonkeyPatch, tmp_path
 
 
 def test_decrypt_backends(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     def nothing(name: str) -> str | None:
         return None
 

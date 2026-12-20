@@ -34,6 +34,7 @@ def test_drive_status_no_such_device() -> None:
                     reason="fcntl is POSIX only; Windows gets its own drive check (#10)")
 def test_drive_status_maps_the_ioctl_result(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
                                             ioctl_result: int, expected: DriveStatus) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     def ioctl(fd: int, request: int, arg: int) -> int:
         return ioctl_result
 
@@ -123,6 +124,7 @@ def test_media_generation_linux_is_the_last_change_time(monkeypatch: pytest.Monk
                                                         tmp_path: Path) -> None:
     """#282: CDROM_TIMED_MEDIA_CHANGE, the time of the last media change the kernel
     saw: it moves on every swap, however short the tray stayed open."""
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     def ioctl(fd: int, request: int, arg: bytes) -> bytes:
         assert request == 0x5396 and len(arg) == 16
         return struct.pack("qQ", 261455063, 1)
@@ -188,6 +190,7 @@ def test_list_drives_windows_filters_by_drive_type(monkeypatch: pytest.MonkeyPat
 
 
 def test_list_drives(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     def glob(pattern: str) -> list[str]:
         return ["/dev/sr1", "/dev/sr0"]
 
@@ -497,6 +500,7 @@ def test_load_makemkv_not_installed_does_nothing(
 
 def test_has_library_mmbd_on_windows_looks_in_makemkv_folder(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     monkeypatch.setattr(osplatform, "WINDOWS", True)
     monkeypatch.setattr(osplatform, "LINUX", False)
     monkeypatch.setenv("PROGRAMW6432", str(tmp_path / "pf"))
@@ -509,6 +513,7 @@ def test_has_library_mmbd_on_windows_looks_in_makemkv_folder(
 
 
 def test_has_library_found_by_the_system_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     def found(name: str) -> str | None:
         return "libmmbd.so.0"
 
@@ -607,6 +612,7 @@ def test_default_program_log_on_windows_falls_back_to_appdata_local(
 def test_default_mount_point_on_linux_is_inside_the_installed_share(
         monkeypatch: pytest.MonkeyPatch) -> None:
     # the .deb and install.sh create /srv/spinema: spinema mounts Disks inside it (#196)
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     monkeypatch.setattr(osplatform, "WINDOWS", False)
     assert osplatform.default_mount_point() == "/srv/spinema/Disks"
 
@@ -652,6 +658,7 @@ def test_fuse_creates_the_mount_point_only_on_windows(monkeypatch: pytest.Monkey
 
 def test_fuse_library_on_linux_is_libfuse3(monkeypatch: pytest.MonkeyPatch) -> None:
     # mfusepy prefers libfuse 2 when both are installed: libfuse3 is named
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     def find(name: str) -> str:
         return "libfuse3.so.4" if name == "fuse3" else "libfuse.so.2"
 
@@ -661,6 +668,7 @@ def test_fuse_library_on_linux_is_libfuse3(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_fuse_library_missing_on_linux_is_an_import_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     monkeypatch.setattr(osplatform, "WINDOWS", False)
     monkeypatch.setattr(osplatform.ctypes.util, "find_library", Mock(return_value=None))
     with pytest.raises(ImportError, match="libfuse3 not found"):
@@ -691,6 +699,7 @@ def test_fuse_owner_on_linux_is_this_user(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_force_unmount_on_linux_is_a_lazy_fusermount3(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     run = Mock()
     monkeypatch.setattr(osplatform, "WINDOWS", False)
     monkeypatch.setattr(osplatform.subprocess, "run", run)
@@ -700,6 +709,7 @@ def test_force_unmount_on_linux_is_a_lazy_fusermount3(monkeypatch: pytest.Monkey
 
 def test_force_unmount_on_windows_runs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     # WinFsp has no fusermount3: its volume goes when the process ends
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     run = Mock()
     monkeypatch.setattr(osplatform, "WINDOWS", True)
     monkeypatch.setattr(osplatform.subprocess, "run", run)
@@ -713,6 +723,7 @@ def test_force_unmount_on_windows_runs_nothing(monkeypatch: pytest.MonkeyPatch) 
 ])
 def test_fuse_install_hint(monkeypatch: pytest.MonkeyPatch, windows: bool,
                            expected: str, unexpected: str) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     monkeypatch.setattr(osplatform, "WINDOWS", windows)
     hint = osplatform.fuse_install_hint("samba")
     assert expected in hint and unexpected not in hint
@@ -788,6 +799,7 @@ def _always_mounted(_device: str) -> bool:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="fcntl is POSIX only")
 def test_eject_linux_sends_cdromeject(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     calls: list[int] = []
 
     def ioctl(fd: int, request: int, arg: int = 0) -> int:
@@ -811,6 +823,7 @@ def test_eject_linux_unmounts_the_desktops_automount_first(monkeypatch: pytest.M
                                                            tmp_path: Path) -> None:
     """A desktop mounts a data disc by itself (udisks): while it is mounted the
     kernel keeps the tray locked and CDROMEJECT does nothing (seen on KDE)."""
+    monkeypatch.setattr(osplatform, "MACOS", False)  # a Linux run on any host, the macOS runner too
     order: list[str] = []
     device = tmp_path / "sr0"
     device.touch()
