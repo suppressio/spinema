@@ -49,6 +49,31 @@ def test_tray_is_opt_in_on_the_native_install() -> None:
         assert name in (ROOT / "scripts/update.sh").read_text(encoding="utf-8"), name
 
 
+def test_installer_tray_hint_follows_the_installed_modules(tmp_path: Path) -> None:
+    """#317: the closing tray message comes from the modules really installed,
+    not from --tray: update.sh re-runs install.sh without it, and a user whose
+    tray works must not be told to install what they have. Looked up with
+    find_spec, as spinema-tray does (pystray opens the display on import)."""
+    assert "\ntray_hint\n" in INSTALL.replace("\r", "")
+    function = _case_body(INSTALL.replace("\r", ""), "tray_hint() {", "\n}")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "python3"
+    bash = shutil.which("bash") or "bash"
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    hint = "needs:  sudo apt install python3-pystray python3-pil python3-tk"
+    menu = 'in the application menu as "Spinema tray"'
+    for missing, expected in (("", menu), ("tkinter", hint), ("PIL", hint)):
+        lookup = f"*\"find_spec('{missing}')\"*) exit 1 ;;\n" if missing else ""
+        stub.write_text(f'#!/bin/sh\ncase "$*" in\n{lookup}esac\nexit 0\n', encoding="utf-8")
+        stub.chmod(0o755)
+        script = f"tray_hint() {{{function}\n}}\ntray_hint"
+        out = subprocess.run([bash, "-c", script], env=env, capture_output=True, text=True,
+                             check=True).stdout
+        assert expected in out, (missing, out)
+        assert (hint in out) is bool(missing), (missing, out)
+
+
 def test_uninstaller_removes_the_tray_launcher() -> None:
     # the .desktop in the menu would start a command that is gone
     for name in ("spinema-tray", "spinema-tray.desktop"):
