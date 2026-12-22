@@ -1569,6 +1569,41 @@ def test_dvd_error_keeps_the_file_name(monkeypatch: pytest.MonkeyPatch, tmp_path
     assert err.value.errno == 2 and err.value.filename == "/x/VTS_02_1.VOB"
 
 
+@pytest.mark.parametrize(("has_dvdcss", "message"), [
+    (False, r"cannot open the DVD: libdvdcss is missing"),
+    (True, r"cannot open the DVD"),
+])
+def test_open_disc_shows_a_dvd_error_when_video_ts_is_there_but_dvdopen_fails(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, has_dvdcss: bool, message: str) -> None:
+    """VIDEO_TS/VIDEO_TS.IFO on the disc, but libdvdread cannot open it (on Windows
+    a drive without libdvdcss: "Permission denied"): the DVD's error, not the
+    Blu-ray one (#188)."""
+    def no_bluray(path: str) -> None:
+        raise OSError("cannot open Blu-ray: x")
+
+    def cannot_open(path: str) -> None:
+        raise OSError("cannot open DVD")
+
+    monkeypatch.setattr(sources, "_open_disc", no_bluray)
+    monkeypatch.setattr(dvd, "Dvd", cannot_open)
+    monkeypatch.setattr(dvd, "has_dvdcss", lambda: has_dvdcss)
+    (tmp_path / "SEME" / "VIDEO_TS").mkdir(parents=True)
+    (tmp_path / "SEME" / "VIDEO_TS" / "VIDEO_TS.IFO").write_bytes(b"")
+    with pytest.raises(sources.DvdError, match=message) as err:
+        open_disc(str(tmp_path / "SEME"))
+    assert "Blu-ray" not in str(err.value)
+    assert ("libdvdcss is missing" in str(err.value)) is not has_dvdcss
+
+
+@pytest.mark.parametrize(("path", "root"), [
+    ("E:", "E:/"), ("e:", "e:/"), ("E:\\", "E:\\"),
+    ("/dev/sr0", "/dev/sr0"), ("/x/SEME", "/x/SEME"),
+])
+def test_disc_root_reads_a_bare_drive_letter_as_its_root(path: str, root: str) -> None:
+    """"E:" alone is the drive's current folder on Windows, not its root."""
+    assert sources.disc_root(path) == root
+
+
 @pytest.mark.parametrize("dvd_failure", ["open", "ifo"])
 def test_open_disc_shows_the_bluray_error_when_no_dvd_is_recognised(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path, dvd_failure: str) -> None:

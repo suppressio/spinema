@@ -1177,7 +1177,17 @@ class DvdSource(DiscSource):
         `lookup_enabled` (--lookup, #84, #69): as on Blu-ray, TheDiscDB's roles and
         titles, by the disc's title numbers; off by default, no network touched.
         Once the disc is recognised as a DVD, its errors are a DvdError (#188)."""
-        with dvd.Dvd(path) as disc:
+        try:
+            disc = dvd.Dvd(path)
+        except OSError as e:
+            if not is_dvd(Path(disc_root(path))):
+                raise
+            # VIDEO_TS is there, libdvdread cannot open it: on Windows a drive read
+            # without libdvdcss ("Permission denied", checked on the VM)
+            hint = "" if dvd.has_dvdcss() else \
+                ": libdvdcss is missing, install it (see the README)"
+            raise DvdError(f"{path}: cannot open the DVD{hint}") from e
+        with disc:
             parsed = dvd.all_titles(disc)
         try:
             facts = _DiscFacts(content_hash=_dvd_content_hash(path))
@@ -1474,6 +1484,12 @@ def dump_structure(path: str) -> str:
         except OSError:
             raise bd_error from None
     return _json(data) + "\n"
+
+
+def disc_root(path: str) -> str:
+    """The folder a disc's files are read from: a bare drive letter ("E:") is the
+    drive's current folder on Windows, its root is "E:/"."""
+    return path + "/" if re.fullmatch(r"[A-Za-z]:", path) else path
 
 
 def is_dvd(path: Path) -> bool:
