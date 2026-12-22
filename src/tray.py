@@ -155,11 +155,17 @@ class Tray:
         read on every poll too, so a hand edit shows in the menu."""
         status, owned, shown = self.read(), self.controller.owned, self.window.visible
         text = self.controller.options_text()
+        # read again on every poll: a drive plugged in after the start (a USB
+        # drive on a laptop) is what Eject opens while Spinema is stopped (#321)
+        drives = tuple(osplatform.list_drives())
         started = self.controller.started_with
         pending = owned and started is not None and tray_options.pending(started, text)
-        if (status, owned, shown, text, pending) == \
-                (self.status, self.owned, self.shown, self.options_text, self.pending):
+        if (status, owned, shown, text, pending, drives) == \
+                (self.status, self.owned, self.shown, self.options_text, self.pending,
+                 self.drives):
             return
+        if drives != self.drives:
+            self.drives, self.names = drives, osplatform.drive_names(drives)
         self.shown, self.options_text = shown, text
         if status != self.status or pending != self.pending:
             self.icon.icon = tray_icon.render(self.base, icon_state(status), pending)
