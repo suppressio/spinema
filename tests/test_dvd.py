@@ -410,3 +410,44 @@ def test_has_dvdcss_finds_the_windows_dll_in_the_install_folder(
     assert not dvd.has_dvdcss()
     (tmp_path / "libdvdcss-2.dll").write_bytes(b"")
     assert dvd.has_dvdcss()
+
+
+def test_dvd_open_refused_is_a_dvd_open_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DVDOpen returning NULL is DvdOpenError, the one all_on() turns into the
+    DVD's error (#188); the real Dvd(), only the library faked."""
+    class Refusing:
+        def DVDOpen(self, path: bytes) -> int:  # noqa: N802  libdvdread's name
+            return 0
+
+    monkeypatch.setattr(dvd, "_dvdread", Refusing)
+    with pytest.raises(dvd.DvdOpenError, match="cannot open DVD: E:"):
+        dvd.Dvd("E:")
+
+
+def test_has_dvdcss_finds_the_windows_dll_next_to_python_or_in_system32(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Windows from a clone: libdvdread also loads libdvdcss-2.dll from
+    python.exe's folder and from System32."""
+    def not_on_path(name: str) -> None:
+        return None
+
+    python_dir, system32 = tmp_path / "python", tmp_path / "Windows" / "System32"
+    python_dir.mkdir()
+    system32.mkdir(parents=True)
+    monkeypatch.setattr(dvd.ctypes.util, "find_library", not_on_path)
+    monkeypatch.setattr(dvd, "library_dir", lambda: tmp_path / "missing")
+    monkeypatch.setattr(dvd, "_DVDCSS_DIRS", ())
+    monkeypatch.setattr(dvd, "WINDOWS", True)
+    monkeypatch.setattr(dvd.sys, "executable", str(python_dir / "python.exe"))
+    monkeypatch.setattr(dvd.sys, "_base_executable", str(python_dir / "python.exe"),
+                        raising=False)
+    monkeypatch.setenv("SYSTEMROOT", str(tmp_path / "Windows"))
+    assert not dvd.has_dvdcss()
+    (system32 / "libdvdcss-2.dll").write_bytes(b"")
+    assert dvd.has_dvdcss()
+    (system32 / "libdvdcss-2.dll").unlink()
+    (python_dir / "libdvdcss-2.dll").write_bytes(b"")
+    assert dvd.has_dvdcss()
+    # a venv: sys.executable is its launcher, the DLLs load from the base python's folder
+    monkeypatch.setattr(dvd.sys, "executable", str(tmp_path / "venv" / "python.exe"))
+    assert dvd.has_dvdcss()
