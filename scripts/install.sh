@@ -74,6 +74,20 @@ WRAP
     sudo chmod 755 /usr/local/bin/spinema
 }
 
+# the closing tray message, from the modules really installed, not from --tray:
+# update.sh re-runs this script without it (#317). Looked up, not imported, as
+# spinema-tray does: pystray opens the X display as soon as it is imported
+tray_hint() {
+    local module
+    for module in pystray PIL tkinter; do
+        if ! python3 -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('$module') is None)" 2>/dev/null; then
+            printf '\nThe tray icon (spinema-tray, in the application menu) needs:  sudo apt install python3-pystray python3-pil python3-tk\n'
+            return
+        fi
+    done
+    printf '\nThe tray icon is in the application menu as "Spinema tray" (command: spinema-tray).\n'
+}
+
 # /srv/bd3d: the mount point used before the Disks/Spinema rename (spinema now
 # creates and mounts Disks inside $BASE itself). Lazy unmount: `mountpoint`
 # says no to a FUSE mount left by a crash, whose folder rmdir cannot remove
@@ -272,8 +286,4 @@ case "$SHARE" in
         printf 'Then on the glasses open the network share \\\\%s\\Spinema\\Disks, or look for "spinema" among the DLNA/media servers it finds\n' "$(hostname -I | awk '{print $1}')" ;;
 esac
 echo "Stop it with Ctrl+C."
-if [ -z "$TRAY" ]; then
-    printf '\nThe tray icon (spinema-tray, in the application menu) needs:  sudo apt install python3-pystray python3-pil python3-tk\n'
-else
-    printf '\nThe tray icon is in the application menu as "Spinema tray" (command: spinema-tray).\n'
-fi
+tray_hint
