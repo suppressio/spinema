@@ -54,14 +54,16 @@ progetto **non distribuisce e non scarica mai chiavi**):
    Il BD+ tramite libbdplus, con `~/.config/bdplus/` dell'utente (configurazione
    della VM e tabella di conversione del disco: l'esecuzione del programma BD+
    fatta da libbdplus fallisce sui dischi più recenti, quindi un disco senza
-   tabella viene rifiutato, #87).
+   tabella passa a libmmbd o viene rifiutato, #87).
 2. **libmmbd** (di MakeMKV): sostituisce libaacs/libbdplus usando le chiavi di
    MakeMKV (`LIBAACS_PATH=libmmbd LIBBDPLUS_PATH=libmmbd`). Apre quasi tutto,
    ma è proprietario: al suo interno lancia `makemkvcon`, quindi MakeMKV deve
    essere installato, funzionante e registrato (chiave beta gratuita, da
-   rinnovare periodicamente). Il BD+ solo leggendo dall'inizio (dopo un salto
-   l'immagine si rovina), quindi il BD+ tramite libmmbd viene rifiutato
-   ([#2](https://github.com/suppressio/spinema/issues/2)).
+   rinnovare periodicamente). Fino a MakeMKV 2.0.0 il BD+ solo leggendo
+   dall'inizio (dopo un salto l'immagine si rovina), quindi il BD+ tramite
+   libmmbd veniva rifiutato ([#2](https://github.com/suppressio/spinema/issues/2));
+   MakeMKV 2.1.0 lo ha corretto ([#274](https://github.com/suppressio/spinema/issues/274))
+   e il BD+ tramite libmmbd è accettato da [#289](https://github.com/suppressio/spinema/issues/289).
 3. **ISO o cartella BDMV già decifrati**: nessuna chiave mentre guardi (il
    disco è stato decifrato una volta, con qualsiasi strumento). È una copia
    completa (circa 45 GB), quindi di nuovo un passaggio intermedio, ma senza

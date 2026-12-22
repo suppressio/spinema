@@ -50,13 +50,17 @@ Three backends, tried in this order (the project **never ships or downloads keys
    keys; some drives also need a host certificate). Used when a KEYDB is found.
    BD+ through libbdplus, with the user's `~/.config/bdplus/` (VM configuration
    and the disc's cached conversion table: libbdplus' own run of the BD+
-   program fails on newer discs, so a disc without a table is refused, #87).
+   program fails on newer discs, so a disc without a table goes on to libmmbd
+   or is refused, #87).
 2. **libmmbd** (from MakeMKV) — drop-in replacement for libaacs/libbdplus that
    uses MakeMKV's keys (`LIBAACS_PATH=libmmbd LIBBDPLUS_PATH=libmmbd`). Opens
    almost everything, but it is proprietary: it runs `makemkvcon` internally,
    so MakeMKV must be installed, working, and registered (free beta key,
-   renewed periodically). BD+ only on a read from the start (after a seek the
-   picture breaks up), so BD+ through libmmbd is refused ([#2](https://github.com/suppressio/spinema/issues/2)).
+   renewed periodically). Up to MakeMKV 2.0.0, BD+ only on a read from the
+   start (after a seek the picture breaks up), so BD+ through libmmbd was
+   refused ([#2](https://github.com/suppressio/spinema/issues/2)); MakeMKV 2.1.0
+   fixed it ([#274](https://github.com/suppressio/spinema/issues/274)) and BD+
+   through libmmbd is accepted since [#289](https://github.com/suppressio/spinema/issues/289).
 3. **Already-decrypted ISO / BDMV folder** — no keys at runtime (the disc was
    decrypted once, with any tool). A full copy (~45 GB), so an intermediate
    step again, but no dependency while watching.
