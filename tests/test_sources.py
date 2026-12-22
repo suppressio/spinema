@@ -1432,6 +1432,28 @@ def test_open_disc_bdplus_without_a_table_goes_on_to_makemkv(
     assert opened[0].closed and not opened[1].closed
 
 
+def test_open_disc_bdplus_without_a_table_and_makemkv_failing(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # no libbdplus table, MakeMKV installed but not activated: the message names
+    # the missing table and MakeMKV, not vm0/ (#289)
+    class Disc(FakeBluray):
+        def __init__(self, path: str) -> None:
+            super().__init__(protection="AACS + BD+",
+                             decrypted=os.environ.get("LIBBDPLUS_PATH") != "libmmbd")
+
+    def no_table(path: str) -> bool:
+        return False
+
+    monkeypatch.delenv("LIBBDPLUS_PATH", raising=False)
+    monkeypatch.setattr(bluray_module, "Disc", Disc)
+    monkeypatch.setattr(bluray_module, "bdplus_table_found", no_table)
+    monkeypatch.setattr(sources, "load_makemkv", lambda: None)
+    monkeypatch.setattr(sources, "_decrypt_backends", lambda: [{}, MMBD_ENV])
+    with pytest.raises(sources.UnsupportedDiscError,
+                       match=r"no conversion table.*MakeMKV \(libmmbd\) could not open"):
+        sources._open_disc("/dev/sr0")
+
+
 @pytest.mark.parametrize("backends", [[{}], [{}, MMBD_ENV]])
 def test_open_disc_accepts_bdplus_from_an_exported_libmmbd(
         monkeypatch: pytest.MonkeyPatch, backends: list[dict[str, str]]) -> None:
