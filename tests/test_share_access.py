@@ -184,14 +184,15 @@ def test_a_failed_close_does_not_fail_the_switch(tmp_path: Path) -> None:
 )
 def test_a_new_password_says_connected_devices_keep_reading(
         tmp_path: Path, conf: str, args: tuple[str, ...], stdin: str, warns: bool) -> None:
-    # closing the share ends the connection, not the SMB session (#313)
+    # closing the share ends the connection, not always the SMB session: some
+    # clients reconnect on it, VLC (libsmbclient) does not (#313)
     result, _ = _switch(tmp_path, conf, *args, stdin=stdin)
     assert result.returncode == 0, result.stderr
-    assert ("earlier password keeps reading" in result.stdout) is warns, result.stdout
+    assert ("earlier password may keep reading" in result.stdout) is warns, result.stdout
 
 
 def test_no_connected_devices_to_warn_about_before_smbd_runs(tmp_path: Path) -> None:
     # Docker sets the password before starting smbd: the close fails, nobody is connected
     result, _ = _switch(tmp_path, GUEST, "password", stdin="secret\n", smbcontrol_fails=True)
     assert result.returncode == 0, result.stderr
-    assert "keep reading" not in result.stdout
+    assert "may keep reading" not in result.stdout
