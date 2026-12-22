@@ -792,7 +792,7 @@ def _play_all_order(titles: list[bluray.Title], items_by_playlist: dict[str, lis
 
 @dataclass(frozen=True)
 class PlaylistTitle:
-    """A Blu-ray playlist as title_choice.choose_titles() sees it (#181): its
+    """A Blu-ray playlist as title_choice.TitleChoice sees it (#181): its
     segments are its play items, keyed by (clip, in time, out time). Made by
     playlist_titles(); all_on() keeps its own rules until #306."""
     playlist: str
@@ -809,9 +809,18 @@ class PlaylistTitle:
                 for it in self.items]
 
 
+class PlaylistChoice(title_choice.TitleChoice[PlaylistTitle]):
+    """The shared choice on a Blu-ray's playlists. For now only the name in the
+    log: the hooks for what only Blu-ray has (3D, language, the play-all's
+    order) come with #350, and all_on() switches to it in #306."""
+
+    def name(self, title: PlaylistTitle) -> str:
+        return f"playlist {title.playlist}"
+
+
 def playlist_titles(disc: bluray.Disc, path: str) -> list[PlaylistTitle]:
     """Every playlist libbluray lists, by number, with its play items: the
-    candidates of title_choice.choose_titles() on a Blu-ray. A playlist whose MPLS
+    candidates of PlaylistChoice on a Blu-ray. A playlist whose MPLS
     cannot be parsed is skipped and logged, as all_on() does (#63)."""
     found: list[PlaylistTitle] = []
     for t in sorted(disc.titles(), key=lambda t: t.playlist):
