@@ -399,10 +399,12 @@ a missing or wrong key: no KEYDB/MakeMKV hint for these."""
 
 def _open_disc(path: str) -> tuple[bluray.Disc, bluray.DiscInfo, dict[str, str]]:
     """Open a disc/ISO/BDMV with the first decryption backend that works.
-    BD+ only through libbdplus with a cached conversion table: libmmbd's BD+ fixes
-    go wrong after a seek, libbdplus' own run of the disc's BD+ program fails on
-    newer discs."""
+    BD+ through libbdplus only with a cached conversion table (its own run of the
+    disc's BD+ program fails on newer discs), or through MakeMKV's libmmbd: from
+    MakeMKV 2.1.0 its BD+ fixes stay right after a seek (#274). libmmbd answers
+    the same version for 2.0.0, so the version is left to the docs (#289)."""
     last: bluray.DiscInfo | None = None
+    no_table = False
     for env in _decrypt_backends():
         saved = {k: os.environ.get(k) for k in ("LIBAACS_PATH", "LIBBDPLUS_PATH")}
         os.environ.update(env)
@@ -413,14 +415,13 @@ def _open_disc(path: str) -> tuple[bluray.Disc, bluray.DiscInfo, dict[str, str]]
             info = disc.info()
             # the environment in force, a LIBBDPLUS_PATH the user exported included
             in_force = {k: v for k in saved if (v := os.environ.get(k))}
-            bdplus_by_mmbd = _by_makemkv(info, in_force)[1]
-            if info.decrypted and not bdplus_by_mmbd:
-                if "BD+" in info.protection and not bluray.bdplus_table_found(path):
+            if info.decrypted:
+                if ("BD+" in info.protection and not _by_makemkv(info, in_force)[1]
+                        and not bluray.bdplus_table_found(path)):
+                    # libbdplus without a table: try the next backend (libmmbd)
                     disc.close()
-                    raise UnsupportedDiscError(
-                        "BD+ disc: no conversion table for it in "
-                        "~/.config/bdplus/convtab (libbdplus), see "
-                        "Decryption in the README")
+                    no_table = True
+                    continue
                 log.info("%s: %s", path, _decrypted_with(info, in_force))
                 return disc, info, env
             last = info
@@ -434,11 +435,16 @@ def _open_disc(path: str) -> tuple[bluray.Disc, bluray.DiscInfo, dict[str, str]]
     if last is not None and last.aacs_error in AACS_READ_ERRORS:
         raise OSError(f"cannot read the disc (AACS error {last.aacs_error}): "
                       "drive or media problem, not a missing key")
-    if last is not None and "BD+" in last.protection:
+    if no_table and last is None:
+        raise UnsupportedDiscError(
+            "BD+ disc: no conversion table for it in ~/.config/bdplus/convtab "
+            "(libbdplus) and no MakeMKV 2.1.0 or newer (libmmbd), see "
+            "Decryption in the README")
+    if no_table or (last is not None and "BD+" in last.protection):
         raise UnsupportedDiscError(
             "BD+ disc: not decrypted (libbdplus needs ~/.config/bdplus/vm0 "
-            "and a conversion table, see Decryption in the README; MakeMKV's "
-            "libmmbd is not used for BD+: it corrupts the picture after a seek)")
+            "and a conversion table, or install MakeMKV 2.1.0 or newer "
+            "(libmmbd); see Decryption in the README)")
     raise OSError(f"cannot decrypt (AACS error {last.aacs_error if last else 'unknown'}). "
                   f"Provide a KEYDB.cfg for libaacs or install MakeMKV (libmmbd).")
 

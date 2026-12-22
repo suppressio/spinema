@@ -1274,10 +1274,12 @@ def test_decrypted_with(protection: str, env: dict[str, str], used: tuple[str, s
     assert sources._decrypted_with(info, env) == expected
 
 
-def test_open_disc_refuses_bdplus_libbluray_gave_to_makemkv(
+def test_open_disc_accepts_bdplus_libbluray_gave_to_makemkv(
         monkeypatch: pytest.MonkeyPatch) -> None:
     # libbluray hands BD+ to libmmbd too when the AACS went through it
-    # (bdplus.c): refused even in the attempt without LIBBDPLUS_PATH (#207)
+    # (bdplus.c), even in the attempt without LIBBDPLUS_PATH (#207). MakeMKV
+    # 2.1.0's libmmbd stays clean after a seek (#274): accepted (#289), and no
+    # libbdplus table is looked for
     class Disc(FakeBluray):
         def __init__(self, path: str) -> None:
             super().__init__(protection="AACS + BD+", aacs_library="libmmbd",
@@ -1286,10 +1288,14 @@ def test_open_disc_refuses_bdplus_libbluray_gave_to_makemkv(
     def libaacs_only() -> list[dict[str, str]]:
         return [{}]
 
+    def no_table_lookup(path: str) -> bool:
+        raise AssertionError("libbdplus table looked up for a libmmbd BD+")
+
     monkeypatch.setattr(bluray_module, "Disc", Disc)
+    monkeypatch.setattr(bluray_module, "bdplus_table_found", no_table_lookup)
     monkeypatch.setattr(sources, "_decrypt_backends", libaacs_only)
-    with pytest.raises(sources.UnsupportedDiscError, match="MakeMKV"):
-        sources._open_disc("/dev/sr0")
+    _, info, env = sources._open_disc("/dev/sr0")
+    assert info.decrypted and env == {}
 
 
 def test_open_disc_loads_makemkv_only_for_its_own_attempt(
@@ -1343,12 +1349,12 @@ def test_open_disc_tries_every_backend(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(("bdplus_by", "opens"), [
-    ("libbdplus", True),     # libaacs + libbdplus handle BD+: seeks stay clean
-    ("libmmbd", False),      # libmmbd handles BD+ but breaks it after a seek
-    ("none", False),
+    ("libbdplus", {}),       # libaacs + libbdplus handle BD+: seeks stay clean
+    ("libmmbd", MMBD_ENV),   # MakeMKV 2.1.0's libmmbd: clean after a seek too (#289)
+    ("none", None),
 ])
-def test_open_disc_bdplus_only_through_libbdplus(
-        monkeypatch: pytest.MonkeyPatch, bdplus_by: str, opens: bool) -> None:
+def test_open_disc_bdplus_through_libbdplus_or_libmmbd(
+        monkeypatch: pytest.MonkeyPatch, bdplus_by: str, opens: dict[str, str] | None) -> None:
     class Disc(FakeBluray):
         def __init__(self, path: str) -> None:
             mmbd = os.environ.get("LIBBDPLUS_PATH") == "libmmbd"
@@ -1363,9 +1369,9 @@ def test_open_disc_bdplus_only_through_libbdplus(
     monkeypatch.setattr(bluray_module, "bdplus_table_found", table_found)
     monkeypatch.setattr(sources, "_decrypt_backends",
                         lambda: [{}, {"LIBAACS_PATH": "libmmbd", "LIBBDPLUS_PATH": "libmmbd"}])
-    if opens:
+    if opens is not None:
         _, _, env = sources._open_disc("/dev/sr0")
-        assert env == {}
+        assert env == opens
     else:
         with pytest.raises(sources.UnsupportedDiscError,
                            match="BD\\+ disc: not decrypted") as err:
@@ -1394,26 +1400,54 @@ def test_open_disc_refuses_bdplus_without_a_conversion_table(
 
     monkeypatch.setattr(bluray_module, "bdplus_table_found", no_table)
     monkeypatch.setattr(sources, "_decrypt_backends", libaacs_only)
-    with pytest.raises(sources.UnsupportedDiscError, match="BD\\+ disc: no conversion table"):
+    with pytest.raises(sources.UnsupportedDiscError,
+                       match=r"BD\+ disc: no conversion table.*MakeMKV 2\.1\.0"):
         sources._open_disc("/dev/sr0")
     assert len(opened) == 1 and opened[0].closed
 
 
-@pytest.mark.parametrize("backends", [[{}], [{}, {"LIBAACS_PATH": "libmmbd",
-                                                   "LIBBDPLUS_PATH": "libmmbd"}]])
-def test_open_disc_refuses_bdplus_from_an_exported_libmmbd(
+def test_open_disc_bdplus_without_a_table_goes_on_to_makemkv(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # no libbdplus table, MakeMKV installed: the libmmbd attempt runs instead of
+    # the refusal (#289)
+    opened: list[FakeBluray] = []
+
+    class Disc(FakeBluray):
+        def __init__(self, path: str) -> None:
+            mmbd = os.environ.get("LIBBDPLUS_PATH") == "libmmbd"
+            super().__init__(protection="AACS + BD+",
+                             bdplus_library="libmmbd" if mmbd else "libbdplus")
+            opened.append(self)
+
+    def no_table(path: str) -> bool:
+        return False
+
+    monkeypatch.delenv("LIBBDPLUS_PATH", raising=False)
+    monkeypatch.setattr(bluray_module, "Disc", Disc)
+    monkeypatch.setattr(bluray_module, "bdplus_table_found", no_table)
+    monkeypatch.setattr(sources, "load_makemkv", lambda: None)
+    monkeypatch.setattr(sources, "_decrypt_backends", lambda: [{}, MMBD_ENV])
+    disc, _, env = sources._open_disc("/dev/sr0")
+    assert env == MMBD_ENV and disc is opened[1]
+    assert opened[0].closed and not opened[1].closed
+
+
+@pytest.mark.parametrize("backends", [[{}], [{}, MMBD_ENV]])
+def test_open_disc_accepts_bdplus_from_an_exported_libmmbd(
         monkeypatch: pytest.MonkeyPatch, backends: list[dict[str, str]]) -> None:
-    # LIBBDPLUS_PATH=libmmbd exported by the user: the libaacs backend gets it too
+    # LIBBDPLUS_PATH=libmmbd exported by the user: the libaacs backend gets it
+    # too, and MakeMKV 2.1.0 handles BD+ (#289)
     class Disc(FakeBluray):
         def __init__(self, path: str) -> None:
             super().__init__(decrypted=os.environ.get("LIBBDPLUS_PATH") == "libmmbd",
                              protection="AACS + BD+")
 
     monkeypatch.setattr(bluray_module, "Disc", Disc)
+    monkeypatch.setattr(sources, "load_makemkv", lambda: None)
     monkeypatch.setattr(sources, "_decrypt_backends", lambda: backends)
     monkeypatch.setenv("LIBBDPLUS_PATH", "libmmbd")
-    with pytest.raises(sources.UnsupportedDiscError, match="BD\\+ disc: not decrypted"):
-        sources._open_disc("/dev/sr0")
+    _, info, env = sources._open_disc("/dev/sr0")
+    assert info.decrypted and env == {}
     assert os.environ["LIBBDPLUS_PATH"] == "libmmbd"         # restored
 
 
