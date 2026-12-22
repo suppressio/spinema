@@ -9,7 +9,10 @@ on:
     paths:
       - src/**
       - icons/**
+      - loaders/**
+      - LICENSE
       - scripts/build-deb.sh
+      - scripts/spinema-share
       - scripts/spinema-tray
       - scripts/spinema-tray.desktop
       - scripts/deb-*
