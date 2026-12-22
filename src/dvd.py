@@ -22,6 +22,7 @@ import ctypes
 import ctypes.util
 import functools
 import os
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -31,7 +32,7 @@ from typing import BinaryIO, Protocol, Self
 
 import title_choice
 from langs import lang as to_lang
-from osplatform import library_dir, load_library, volume_label
+from osplatform import WINDOWS, library_dir, load_library, volume_label
 
 SECTOR = 2048
 READ_ATTEMPTS = 4
@@ -99,11 +100,18 @@ _DVDCSS_DIRS = ("/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/usr
 
 def has_dvdcss() -> bool:
     """libdvdread decrypts CSS through libdvdcss, when it finds it. On Windows it
-    is libdvdcss-2.dll in the installer's dll folder, not on PATH."""
-    folder = library_dir()
-    return bool(ctypes.util.find_library("dvdcss")) or \
-        (folder is not None and (folder / "libdvdcss-2.dll").exists()) or \
-        any(Path(d, "libdvdcss.so.2").exists() for d in _DVDCSS_DIRS)
+    is libdvdcss-2.dll, not on PATH: in the installer's dll folder, or where
+    Windows also loads it from (python.exe's folder, System32: a clone)."""
+    if ctypes.util.find_library("dvdcss") or \
+            any(Path(d, "libdvdcss.so.2").exists() for d in _DVDCSS_DIRS):
+        return True
+    folders = [library_dir()]
+    if WINDOWS:
+        # in a venv sys.executable is its launcher: DLLs load from the base python's folder
+        base = getattr(sys, "_base_executable", sys.executable)
+        folders += [Path(sys.executable).parent, Path(base).parent,
+                    Path(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32")]
+    return any(f is not None and (f / "libdvdcss-2.dll").exists() for f in folders)
 
 
 class DvdOpenError(OSError):
