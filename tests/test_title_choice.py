@@ -250,3 +250,15 @@ def test_the_debug_log_says_why_each_title_is_dropped(caplog: pytest.LogCaptureF
         "title 9: version of title 8",
         "title 10: short (under half of title 8)",
     ]
+
+
+def test_a_chain_of_variants_keeps_the_first(caplog: pytest.LogCaptureFixture) -> None:
+    """A < B < C, each a few seconds more: A is kept, and the log names A, the
+    title that stays, for both."""
+    a = title(1, *content("abc", 45))
+    b = title(2, *parts_of(a), ("x", 5.0))
+    c = title(3, *parts_of(b), ("y", 5.0))
+    with caplog.at_level(logging.DEBUG, logger="bd3d_fs"):
+        assert choose_titles([c, b, a]) == [a]
+    assert caplog.messages == ["title 3: variant of title 1 (+10 s)",
+                               "title 2: variant of title 1 (+5 s)"]
