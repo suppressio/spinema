@@ -1,5 +1,5 @@
 """#305: on every recorded Blu-ray (tests/discs/), the shared choice of the titles
-(title_choice.choose_titles through its Blu-ray adapter, sources.playlist_titles)
+(title_choice.TitleChoice through its Blu-ray subclass, sources.PlaylistChoice)
 against the rules BlurayDiscSource.all_on() uses today (#181).
 
 A measurement, not a gate: a difference is printed, never a failure. The whole
@@ -155,5 +155,30 @@ def test_shared_choice_against_all_on(monkeypatch: pytest.MonkeyPatch, tmp_path:
         candidates = sources.playlist_titles(disc, str(tmp_path))
     finally:
         disc.close()
-    chosen = title_choice.choose_titles(candidates)
+    chosen = sources.PlaylistChoice().choose(candidates)
     print("\n" + report(path, recorded.data, listed, candidates, found, chosen))  # noqa: T201
+
+
+@pytest.mark.parametrize(("stem", "expected"), [
+    ("Rick_Morty_S1", 22),          # 00007-00028: 11 episodes, 11 that all_on() puts in Extra/
+    ("SYNTHETIC_SHOW_S1", 4),       # 00001-00004
+])
+def test_a_play_all_holding_variants_gives_all_on_s_titles(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stem: str, expected: int) -> None:
+    """#349, asserted: on the discs whose episodes have a near-identical variant,
+    the shared choice now recognises the play-all and keeps the episodes, not
+    their variants: the titles all_on() offers, of EPISODE_MIN or more. Which
+    of them go to Extra/ (language) and their order (the play-all's) are the
+    Blu-ray subclass' hooks: #350."""
+    path = next(p for p in recorded_blurays() if p.stem == stem)
+    found = RecordedSource.load(path).sources(monkeypatch, tmp_path)
+    disc, _, _ = sources._open_disc(str(tmp_path))
+    try:
+        candidates = sources.playlist_titles(disc, str(tmp_path))
+    finally:
+        disc.close()
+    chosen = {c.number for c in sources.PlaylistChoice().choose(candidates)}
+    duration = {c.number: c.duration for c in candidates}
+    offered = {s.playlist for s in found if isinstance(s, BlurayDiscSource)
+               and duration[s.playlist] >= title_choice.EPISODE_MIN}
+    assert chosen == offered and len(chosen) == expected
