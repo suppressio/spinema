@@ -436,11 +436,11 @@ def _open_disc(path: str) -> tuple[bluray.Disc, bluray.DiscInfo, dict[str, str]]
         raise OSError(f"cannot read the disc (AACS error {last.aacs_error}): "
                       "drive or media problem, not a missing key")
     if no_table:
-        makemkv = ("MakeMKV (libmmbd) could not open it either: is it activated?"
-                   if last is not None else "and no MakeMKV 2.1.0 or newer (libmmbd)")
+        makemkv = ("; MakeMKV (libmmbd) could not open it either (is it activated?)"
+                   if last is not None else " and no MakeMKV 2.1.0 or newer (libmmbd)")
         raise UnsupportedDiscError(
             "BD+ disc: no conversion table for it in ~/.config/bdplus/convtab "
-            f"(libbdplus) {makemkv}, see Decryption in the README")
+            f"(libbdplus){makemkv}; see Decryption in the README")
     if last is not None and "BD+" in last.protection:
         raise UnsupportedDiscError(
             "BD+ disc: not decrypted (libbdplus needs ~/.config/bdplus/vm0 "
