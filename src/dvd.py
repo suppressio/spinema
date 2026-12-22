@@ -31,7 +31,7 @@ from typing import BinaryIO, Protocol, Self
 
 import title_choice
 from langs import lang as to_lang
-from osplatform import load_library, volume_label
+from osplatform import library_dir, load_library, volume_label
 
 SECTOR = 2048
 READ_ATTEMPTS = 4
@@ -94,11 +94,20 @@ def scrambled(sectors: bytes) -> bool:
     return False
 
 
+_DVDCSS_DIRS = ("/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/usr/lib")
+
+
 def has_dvdcss() -> bool:
-    """libdvdread decrypts CSS through libdvdcss, when it finds it."""
+    """libdvdread decrypts CSS through libdvdcss, when it finds it. On Windows it
+    is libdvdcss-2.dll in the installer's dll folder, not on PATH."""
+    folder = library_dir()
     return bool(ctypes.util.find_library("dvdcss")) or \
-        any(Path(d, "libdvdcss.so.2").exists()
-            for d in ("/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/usr/lib"))
+        (folder is not None and (folder / "libdvdcss-2.dll").exists()) or \
+        any(Path(d, "libdvdcss.so.2").exists() for d in _DVDCSS_DIRS)
+
+
+class DvdOpenError(OSError):
+    """libdvdread loaded, but DVDOpen refused the path."""
 
 
 class SectorReader(Protocol):
@@ -220,7 +229,7 @@ class Dvd:
         self._path = path
         self._dvd: int | None = _dvdread().DVDOpen(path.encode())
         if not self._dvd:
-            raise OSError(f"cannot open DVD: {path}")
+            raise DvdOpenError(f"cannot open DVD: {path}")
         self._lock = threading.Lock()
 
     def volume_id(self) -> str:

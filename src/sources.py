@@ -1179,7 +1179,7 @@ class DvdSource(DiscSource):
         Once the disc is recognised as a DVD, its errors are a DvdError (#188)."""
         try:
             disc = dvd.Dvd(path)
-        except OSError as e:
+        except dvd.DvdOpenError as e:
             if not is_dvd(Path(disc_root(path))):
                 raise
             # VIDEO_TS is there, libdvdread cannot open it: on Windows a drive read

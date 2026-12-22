@@ -1582,7 +1582,7 @@ def test_open_disc_shows_a_dvd_error_when_video_ts_is_there_but_dvdopen_fails(
         raise OSError("cannot open Blu-ray: x")
 
     def cannot_open(path: str) -> None:
-        raise OSError("cannot open DVD")
+        raise dvd.DvdOpenError(f"cannot open DVD: {path}")
 
     monkeypatch.setattr(sources, "_open_disc", no_bluray)
     monkeypatch.setattr(dvd, "Dvd", cannot_open)
@@ -1593,6 +1593,27 @@ def test_open_disc_shows_a_dvd_error_when_video_ts_is_there_but_dvdopen_fails(
         open_disc(str(tmp_path / "SEME"))
     assert "Blu-ray" not in str(err.value)
     assert ("libdvdcss is missing" in str(err.value)) is not has_dvdcss
+
+
+def test_open_disc_keeps_a_library_error_on_a_video_ts_folder(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """libdvdread itself missing is not "cannot open the DVD": the error stays
+    the one open_disc() showed before (review of #188's follow-up)."""
+    bd_error = OSError("cannot open Blu-ray: x")
+
+    def no_bluray(path: str) -> None:
+        raise bd_error
+
+    def no_library(path: str) -> None:
+        raise OSError("libdvdread not found")
+
+    monkeypatch.setattr(sources, "_open_disc", no_bluray)
+    monkeypatch.setattr(dvd, "Dvd", no_library)
+    (tmp_path / "SEME" / "VIDEO_TS").mkdir(parents=True)
+    (tmp_path / "SEME" / "VIDEO_TS" / "VIDEO_TS.IFO").write_bytes(b"")
+    with pytest.raises(OSError, match="cannot open Blu-ray") as err:
+        open_disc(str(tmp_path / "SEME"))
+    assert err.value is bd_error
 
 
 @pytest.mark.parametrize(("path", "root"), [
