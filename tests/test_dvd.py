@@ -395,3 +395,18 @@ def test_volume_id_falls_back_to_the_os_label(monkeypatch: pytest.MonkeyPatch,
     with dvd.Dvd("E:") as disc:
         assert disc.volume_id() == expected
     assert calls == asked
+
+
+def test_has_dvdcss_finds_the_windows_dll_in_the_install_folder(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Windows: libdvdcss-2.dll sits in the installer's dll folder, not on PATH,
+    where find_library() looks (review of #188's follow-up)."""
+    def not_on_path(name: str) -> None:
+        return None
+
+    monkeypatch.setattr(dvd.ctypes.util, "find_library", not_on_path)
+    monkeypatch.setattr(dvd, "library_dir", lambda: tmp_path)
+    monkeypatch.setattr(dvd, "_DVDCSS_DIRS", ())
+    assert not dvd.has_dvdcss()
+    (tmp_path / "libdvdcss-2.dll").write_bytes(b"")
+    assert dvd.has_dvdcss()
