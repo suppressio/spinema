@@ -1,4 +1,5 @@
 """title_choice.py — what to offer from a disc: the movie, or the episodes of a series.
+
 Disc-neutral. TitleChoice.choose() sees the titles of a disc through a small shape
 (Candidate): a number, a duration and segments (Segment), each a piece of
 content with a hashable key and a duration. The same content played by two
@@ -74,7 +75,8 @@ class TitleChoice[T: Candidate[Ordered]](ABC):
 
     def version(self, group: list[T]) -> T:
         """Hook: which of the versions (cuts) of one thing is offered. `group`
-        is longest first; default: the longest."""
+        is longest first; must return one of its members. Default: the longest.
+        A shorter one may then fall under half of the longest title (short)."""
         return group[0]
 
     def order(self, episodes: list[T]) -> list[T]:
@@ -153,9 +155,12 @@ class TitleChoice[T: Candidate[Ordered]](ABC):
                       and totals[n] - totals[m] <= VARIANT_EXTRA]
             if inside:
                 variants[n] = max(inside, key=lambda m: totals[m])
-        for n, of in variants.items():
+        for n, closest in variants.items():
+            kept = closest
+            while kept in variants:            # a chain A < B < C: C is a variant of A
+                kept = variants[kept]
             log.debug("%s: variant of %s (+%.0f s)", self.name(by_number[n]),
-                      self.name(by_number[of]), totals[n] - totals[of])
+                      self.name(by_number[kept]), totals[n] - totals[kept])
         return {n: c for n, c in content.items() if n not in variants}
 
     def _without_play_alls(self, content: dict[Ordered, Content],
