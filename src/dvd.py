@@ -342,7 +342,7 @@ class DvdTitle:
 
     @property
     def segments(self) -> list[title_choice.Segment]:
-        """The title as title_choice.choose_titles() sees its content: one segment per
+        """The title as title_choice.TitleChoice sees its content: one segment per
         cell, keyed by (VTS, first sector, last sector)."""
         return [title_choice.Segment((self.vts, c.first, c.last), c.duration)
                 for c in self.cells]
@@ -422,10 +422,17 @@ class IfoReader(Protocol):
     def ifo(self, vts: int) -> bytes: ...
 
 
+class DvdTitleChoice(title_choice.TitleChoice[DvdTitle]):
+    """The shared choice on a DVD's titles (DvdTitle.segments: their cells), with
+    the hooks' defaults: nothing a DVD needs differs from the shared passes."""
+
+    def name(self, title: DvdTitle) -> str:
+        return f"title {title.number}"
+
+
 def choose_titles(parsed: list[DvdTitle]) -> list[DvdTitle]:
-    """The titles of the disc worth offering: title_choice.choose_titles() on their cells
-    (DvdTitle.segments)."""
-    return title_choice.choose_titles(parsed)
+    """The titles of the disc worth offering (DvdTitleChoice)."""
+    return DvdTitleChoice().choose(parsed)
 
 
 def main_titles(dvd: IfoReader) -> list[DvdTitle]:

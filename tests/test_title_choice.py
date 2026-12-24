@@ -2,10 +2,14 @@
 behind them: a number, a duration and segments named by a letter. The same
 letter in two titles is the same content (as one cell of a DVD, one clip range
 of a Blu-ray)."""
+import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 
+import pytest
+
 import title_choice
-from title_choice import Segment, choose_titles
+from title_choice import Segment, TitleChoice
 
 
 @dataclass(frozen=True)
@@ -18,6 +22,17 @@ class Fake:
     @property
     def segments(self) -> tuple[Segment, ...]:
         return self.parts
+
+
+class Neutral(TitleChoice[Fake]):
+    """The base class with every default: no disc type behind it."""
+
+    def name(self, title: Fake) -> str:
+        return f"title {title.number}"
+
+
+def choose_titles(parsed: Sequence[Fake]) -> list[Fake]:
+    return Neutral().choose(parsed)
 
 
 def content(keys: str, minutes: float) -> tuple[tuple[str, float], ...]:
@@ -36,6 +51,11 @@ def joined(number: int | str, *titles_: Fake) -> Fake:
     """The title that plays all of these, one after the other (a play-all)."""
     parts = sum((t.parts for t in titles_), ())
     return Fake(number, sum(p.duration for p in parts), parts)
+
+
+def parts_of(t: Fake) -> tuple[tuple[str, float], ...]:
+    """The (segment, seconds) a title plays, to build another title on them."""
+    return tuple((str(p.key), p.duration) for p in t.parts)
 
 
 def numbers(found: list[Fake]) -> list[int | str]:
@@ -142,9 +162,10 @@ def test_nothing_passes_the_longest_title_is_offered() -> None:
 
 
 def test_the_thresholds_are_the_dvd_ones() -> None:
-    """Moved as they were from dvd.py: 20 minutes, half, 80%, 50%."""
+    """Moved as they were from dvd.py: 20 minutes, half, 80%, 50%; and the
+    near-identical variant's extra (#349)."""
     assert (title_choice.EPISODE_MIN, title_choice.EPISODE_RATIO, title_choice.CONTAINED,
-            title_choice.DISJOINT) == (20 * 60, 0.5, 0.8, 0.5)
+            title_choice.DISJOINT, title_choice.VARIANT_EXTRA) == (20 * 60, 0.5, 0.8, 0.5, 30)
 
 
 def test_the_shape_it_reads() -> None:
@@ -154,3 +175,90 @@ def test_the_shape_it_reads() -> None:
     assert (segment.key, segment.duration) == (("clip", 45000, 4050000), 89.0)
     lone = title(7, ("a", 3600.0))
     assert choose_titles([lone])[0] is lone        # the very object, not a copy
+
+
+def test_a_near_identical_variant_is_its_title() -> None:
+    """#349: the same content plus a few seconds (a 1 s clip on Rick and Morty) is
+    a variant of the title: the title without the extra is kept, wherever the
+    variant comes on the disc. More than VARIANT_EXTRA seconds is another cut."""
+    episode = title(5, *content("abc", 45))
+    variant = title(1, *parts_of(episode), ("z", 1.0))
+    assert choose_titles([variant, episode]) == [episode]
+    edge = title(2, *parts_of(episode), ("z", title_choice.VARIANT_EXTRA))
+    assert choose_titles([edge, episode]) == [episode]
+    extended = title(3, *parts_of(episode), ("z", title_choice.VARIANT_EXTRA + 1))
+    assert choose_titles([extended, episode]) == [extended]    # versions: the longest
+
+
+def test_a_play_all_holding_variants_is_still_a_play_all() -> None:
+    """#305: each episode has a variant inside the play-all too, so no episode
+    was apart from all the others and the play-all swallowed the series. The
+    variants go first: the episodes, in title order."""
+    episodes = [title(n, *content(keys, 21)) for n, keys in enumerate(("abc", "def", "ghi"), 7)]
+    variants = [title(n, *parts_of(e), ("z" + str(n), 1.0)) for n, e in enumerate(episodes, 1004)]
+    play_all = joined(1038, *episodes, *variants)
+    assert numbers(choose_titles([*episodes, *variants, play_all])) == [7, 8, 9]
+
+
+class Reversed(Neutral):
+    """Hooks overridden: the shortest version, episodes in reverse title order."""
+
+    def version(self, group: list[Fake]) -> Fake:
+        return group[-1]
+
+    def order(self, episodes: list[Fake]) -> list[Fake]:
+        return sorted(episodes, key=lambda t: str(t.number), reverse=True)
+
+
+def test_hooks_choose_the_version_and_the_order() -> None:
+    """A disc type may keep another version than the longest (Blu-ray: the 3D
+    one) and order the episodes its way (the play-all's order): #350."""
+    cut = content("abcd", 110)
+    theatrical = title(1, *cut)
+    director = title(2, cut[0], cut[1], ("x", 600.0), *cut[2:])
+    assert Reversed().choose([theatrical, director]) == [theatrical]
+    first, second = title(1, *content("abc", 45)), title(2, *content("def", 45))
+    assert numbers(Reversed().choose([first, second])) == [2, 1]
+
+
+def test_the_base_class_is_abstract() -> None:
+    """A disc type must say how its titles are named in the log."""
+    with pytest.raises(TypeError):
+        TitleChoice()  # type: ignore[abstract]  # pyright: ignore[reportAbstractUsage]
+
+
+def test_the_debug_log_says_why_each_title_is_dropped(caplog: pytest.LogCaptureFixture) -> None:
+    episodes = [title(n, *content(keys, 45)) for n, keys in enumerate(("abc", "def"), 2)]
+    variant = title(4, *parts_of(episodes[0]), ("v", 1.0))
+    again = title(5, *reversed(parts_of(episodes[1])))
+    play_all = joined(1, *episodes)
+    extra = title(6, *content("x", 5))
+    fake = title(7, ("a", 1500.0), ("a", 1500.0))
+    long_cut = title(8, *content("gh", 30), *content("ijk", 60))
+    short_cut = title(9, *content("gh", 30))
+    trailer = title(10, *content("pq", 21))
+    with caplog.at_level(logging.DEBUG, logger="bd3d_fs"):
+        chosen = choose_titles([play_all, *episodes, variant, again, extra, fake,
+                                long_cut, short_cut, trailer])
+    assert numbers(chosen) == [2, 3, 8]
+    assert caplog.messages == [
+        "title 5: duplicate of title 3",
+        "title 6: extra (under 20 minutes)",
+        "title 7: fake title (plays a segment twice)",
+        "title 4: variant of title 2 (+1 s)",
+        "title 1: play-all",
+        "title 9: version of title 8",
+        "title 10: short (under half of title 8)",
+    ]
+
+
+def test_a_chain_of_variants_keeps_the_first(caplog: pytest.LogCaptureFixture) -> None:
+    """A < B < C, each a few seconds more: A is kept, and the log names A, the
+    title that stays, for both."""
+    a = title(1, *content("abc", 45))
+    b = title(2, *parts_of(a), ("x", 5.0))
+    c = title(3, *parts_of(b), ("y", 5.0))
+    with caplog.at_level(logging.DEBUG, logger="bd3d_fs"):
+        assert choose_titles([c, b, a]) == [a]
+    assert caplog.messages == ["title 3: variant of title 1 (+10 s)",
+                               "title 2: variant of title 1 (+5 s)"]
