@@ -209,7 +209,7 @@ python3 disc_reader.py /dev/sr0 --playlist 00070 --start 600 | edge264mvc_test -
 python3 dvd_reader.py /dev/sr0 --title 2 --start 600 --audio 0x80 | ffplay -f mpeg -
 ```
 
-Con la decifratura di MakeMKV il comando comincia con `LIBAACS_PATH=libmmbd LIBBDPLUS_PATH=libmmbd`, come nella riga di `--debug`.
+Con la decifratura di MakeMKV il comando comincia con `LIBAACS_PATH=libmmbd LIBBDPLUS_PATH=libmmbd` (`libmmbd64` su Windows, il nome che il file di MakeMKV ha lì), come nella riga di `--debug`.
 
 Un pezzo di file virtuale, come lo riceve un player:
 

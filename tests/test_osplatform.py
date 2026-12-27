@@ -474,13 +474,26 @@ def test_load_library_on_windows_leaves_makemkv_alone(
 
 def test_load_library_on_windows_loads_makemkv_in_its_subprocess(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    # a pipeline subprocess for a disc MakeMKV opened gets LIBAACS_PATH=libmmbd
+    # a pipeline subprocess for a disc MakeMKV opened gets LIBAACS_PATH=libmmbd64
     dll, _, loaded = _windows_library_dir(
         monkeypatch, tmp_path, ["libaacs.dll", "libbluray-4.dll"])
     mmbd = _makemkv(monkeypatch, tmp_path)
-    monkeypatch.setenv("LIBAACS_PATH", "libmmbd")
+    monkeypatch.setenv("LIBAACS_PATH", osplatform.makemkv_module())
     osplatform.load_library("bluray", "install libbluray")
     assert loaded == [str(dll / "libaacs.dll"), str(mmbd), "libbluray-4.dll"]
+
+
+def test_makemkv_module_is_the_name_of_the_file_on_windows(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # libbluray adds ".dll" to LIBAACS_PATH and LIBBDPLUS_PATH: with "libmmbd" it
+    # found nothing and went on with libaacs and libbdplus, in silence (#289)
+    _windows_library_dir(monkeypatch, tmp_path, [])
+    assert osplatform.makemkv_module() == _makemkv(monkeypatch, tmp_path).stem
+
+
+def test_makemkv_module_elsewhere(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
+    assert osplatform.makemkv_module() == "libmmbd"
 
 
 def test_load_makemkv_once(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

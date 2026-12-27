@@ -45,7 +45,7 @@ import title_choice
 from bdmv import Clip, PlayItem, m2ts_seek, parse_clpi, parse_mpls, ssif_seek
 from langs import lang as to_lang
 from lookup import Outcome
-from osplatform import has_library, is_disc_device, load_makemkv
+from osplatform import has_library, is_disc_device, load_makemkv, makemkv_module
 
 log = logging.getLogger("bd3d_fs")
 
@@ -346,7 +346,7 @@ def _decrypt_backends() -> list[dict[str, str]]:
     MakeMKV's libmmbd when installed. Keys are never shipped with this project."""
     envs: list[dict[str, str]] = [{}]
     if has_library("mmbd"):
-        envs.append({"LIBAACS_PATH": "libmmbd", "LIBBDPLUS_PATH": "libmmbd"})
+        envs.append(dict.fromkeys(("LIBAACS_PATH", "LIBBDPLUS_PATH"), makemkv_module()))
     return envs
 
 
@@ -408,7 +408,7 @@ def _open_disc(path: str) -> tuple[bluray.Disc, bluray.DiscInfo, dict[str, str]]
     for env in _decrypt_backends():
         saved = {k: os.environ.get(k) for k in ("LIBAACS_PATH", "LIBBDPLUS_PATH")}
         os.environ.update(env)
-        if env.get("LIBAACS_PATH") == "libmmbd":
+        if env.get("LIBAACS_PATH") == makemkv_module():
             load_makemkv()
         try:
             disc = bluray.Disc(path)
