@@ -201,24 +201,34 @@ def test_a_play_all_holding_variants_is_still_a_play_all() -> None:
 
 
 class Reversed(Neutral):
-    """Hooks overridden: the shortest version, episodes in reverse title order."""
+    """Hooks overridden: titles over 1000 are no candidates, the last version, episodes
+    in reverse title order."""
+
+    def candidates(self, parsed: Sequence[Fake]) -> Sequence[Fake]:
+        return [t for t in parsed if int(t.number) <= 1000]
 
     def version(self, group: list[Fake]) -> Fake:
         return group[-1]
 
-    def order(self, episodes: list[Fake]) -> list[Fake]:
+    def series(self, episodes: list[Fake], parsed: Sequence[Fake]) -> list[Fake]:
+        self.seen = numbers(list(parsed))
         return sorted(episodes, key=lambda t: str(t.number), reverse=True)
 
 
 def test_hooks_choose_the_version_and_the_order() -> None:
-    """A disc type may keep another version than the longest (Blu-ray: the 3D
-    one) and order the episodes its way (the play-all's order): #350."""
+    """A disc type may leave titles out before the passes (Blu-ray: the 2D version of
+    a 3D title), keep another version than the longest or another of the titles with
+    the same content (the audio language), and order the episodes its way, looking at
+    every title of the disc (the play-all's order): #350."""
     cut = content("abcd", 110)
     theatrical = title(1, *cut)
     director = title(2, cut[0], cut[1], ("x", 600.0), *cut[2:])
     assert Reversed().choose([theatrical, director]) == [theatrical]
     first, second = title(1, *content("abc", 45)), title(2, *content("def", 45))
-    assert numbers(Reversed().choose([first, second])) == [2, 1]
+    again = title(3, *parts_of(first))
+    choice = Reversed()
+    assert numbers(choice.choose([first, second, again, joined(1001, first, second)])) == [3, 2]
+    assert choice.seen == [1, 2, 3, 1001]
 
 
 def test_the_base_class_is_abstract() -> None:

@@ -2,8 +2,8 @@
 (title_choice.TitleChoice through its Blu-ray subclass, sources.PlaylistChoice)
 against the rules BlurayDiscSource.all_on() uses today (#181).
 
-A measurement, not a gate: a difference is printed, never a failure. The whole
-report, per disc:
+The choice itself is asserted (#350): the same titles as all_on(). The report is a
+measurement of why, printed, never a failure. The whole of it, per disc:
 
     .venv/bin/python -m pytest -q -s tests/test_title_comparison.py
 """
@@ -142,43 +142,38 @@ def report(path: Path, data: dict[str, Any], listed: int, candidates: list[Playl
     return "\n".join(lines)
 
 
+def both_choices(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, recorded: RecordedSource
+                 ) -> tuple[list[Source], list[PlaylistTitle], list[PlaylistTitle],
+                            list[PlaylistTitle]]:
+    """all_on()'s sources, then the disc's playlists and what the shared choice
+    makes of them: the episodes (or the movie) and the extras."""
+    found = recorded.sources(monkeypatch, tmp_path)        # installs the replay, too
+    disc, info, _ = sources._open_disc(str(tmp_path))
+    try:
+        candidates = sources.playlist_titles(disc, str(tmp_path))
+    finally:
+        disc.close()
+    return found, candidates, *sources.PlaylistChoice(info.has_3d).offer(candidates)
+
+
 @pytest.mark.parametrize("path", recorded_blurays(), ids=lambda p: p.stem)
 def test_shared_choice_against_all_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
                                       path: Path) -> None:
     """Printed, not asserted: what all_on() takes from the disc today and what
     the shared function takes through the Blu-ray adapter."""
     recorded = RecordedSource.load(path)
-    found = recorded.sources(monkeypatch, tmp_path)        # installs the replay, too
-    disc, _, _ = sources._open_disc(str(tmp_path))
-    try:
-        listed = len(disc.titles())
-        candidates = sources.playlist_titles(disc, str(tmp_path))
-    finally:
-        disc.close()
-    chosen = sources.PlaylistChoice().choose(candidates)
+    found, candidates, episodes, extras = both_choices(monkeypatch, tmp_path, recorded)
+    listed = len(recorded.data["titles"])
+    chosen = episodes + extras
     print("\n" + report(path, recorded.data, listed, candidates, found, chosen))  # noqa: T201
 
 
-@pytest.mark.parametrize(("stem", "expected"), [
-    ("Rick_Morty_S1", 22),          # 00007-00028: 11 episodes, 11 that all_on() puts in Extra/
-    ("SYNTHETIC_SHOW_S1", 4),       # 00001-00004
-])
-def test_a_play_all_holding_variants_gives_all_on_s_titles(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stem: str, expected: int) -> None:
-    """#349, asserted: on the discs whose episodes have a near-identical variant,
-    the shared choice now recognises the play-all and keeps the episodes, not
-    their variants: the titles all_on() offers, of EPISODE_MIN or more. Which
-    of them go to Extra/ (language) and their order (the play-all's) are the
-    Blu-ray subclass' hooks: #350."""
-    path = next(p for p in recorded_blurays() if p.stem == stem)
-    found = RecordedSource.load(path).sources(monkeypatch, tmp_path)
-    disc, _, _ = sources._open_disc(str(tmp_path))
-    try:
-        candidates = sources.playlist_titles(disc, str(tmp_path))
-    finally:
-        disc.close()
-    chosen = {c.number for c in sources.PlaylistChoice().choose(candidates)}
-    duration = {c.number: c.duration for c in candidates}
-    offered = {s.playlist for s in found if isinstance(s, BlurayDiscSource)
-               and duration[s.playlist] >= title_choice.EPISODE_MIN}
-    assert chosen == offered and len(chosen) == expected
+@pytest.mark.parametrize("path", recorded_blurays(), ids=lambda p: p.stem)
+def test_shared_choice_gives_all_on_s_titles(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                             path: Path) -> None:
+    """#350, asserted: on every recorded Blu-ray the shared choice offers what
+    all_on() does: the same episodes or movie in the same order, the same extras."""
+    found, _, episodes, extras = both_choices(monkeypatch, tmp_path, RecordedSource.load(path))
+    current = [s for s in found if isinstance(s, BlurayDiscSource)]
+    assert [c.number for c in episodes] == [s.playlist for s in current if not s.subfolder]
+    assert [c.number for c in extras] == [s.playlist for s in current if s.subfolder]
