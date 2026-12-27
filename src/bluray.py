@@ -6,6 +6,7 @@ libbluray picks the AACS/BD+ backend when the disc is opened:
   - libaacs (+ ~/.config/aacs/KEYDB.cfg)    default; BD+ through libbdplus
                                              (+ ~/.config/bdplus: vm0/, convtab/)
   - libmmbd (MakeMKV)                        LIBAACS_PATH=libmmbd LIBBDPLUS_PATH=libmmbd
+                                             (libmmbd64 on Windows)
   - nothing, for unencrypted ISO/BDMV folders
 """
 import contextlib

@@ -1285,11 +1285,20 @@ def _makemkv_library() -> Path | None:
     return None
 
 
+def makemkv_module() -> str:
+    """The name libbluray finds MakeMKV's libmmbd by, for LIBAACS_PATH and
+    LIBBDPLUS_PATH: it adds the system's suffix (".dll", ".dylib", ".so.0"). On
+    Windows the file is libmmbd64.dll, and with a name it cannot find libbluray
+    goes on with libaacs and libbdplus without an error (#289)."""
+    return "libmmbd64" if WINDOWS else "libmmbd"
+
+
 def load_makemkv() -> None:
     """Windows and macOS: load MakeMKV's libmmbd, for the attempt that decrypts
-    with MakeMKV. libbluray falls back to it by module name when libaacs cannot
-    decrypt (aacs.c). Loaded here, not named through LIBAACS_PATH: one way for
-    Windows and macOS, where the file is not in a place the loader searches
+    with MakeMKV. libbluray then finds it by module name (makemkv_module()), as it
+    does by itself when libaacs cannot decrypt (aacs.c). Loaded here, not through
+    a full path in LIBAACS_PATH: one way for Windows and macOS, where the file is
+    not in a place the loader searches
     (on macOS, loading it by its full path makes dlopen("libmmbd.dylib"), its
     install name, find it: seen on macOS 14). Not loaded before that attempt, so
     a disc libaacs opens never touches MakeMKV, and the log names the right
@@ -1329,7 +1338,7 @@ def _prepare_library_dir(name: str) -> None:
             if required:
                 raise OSError(f"{path} cannot be loaded: {e}") from e
             log.warning("%s cannot be loaded, going on without it: %s", path, e)
-    if name == "bluray" and os.environ.get("LIBAACS_PATH") == "libmmbd":
+    if name == "bluray" and os.environ.get("LIBAACS_PATH") == makemkv_module():
         load_makemkv()  # a pipeline subprocess started for a disc MakeMKV opened
 
 
@@ -1346,7 +1355,7 @@ def load_library(name: str, advice: str) -> ctypes.CDLL:
     else:
         candidates = [ctypes.util.find_library(name), *_names(name)]
         if MACOS:
-            if name == "bluray" and os.environ.get("LIBAACS_PATH") == "libmmbd":
+            if name == "bluray" and os.environ.get("LIBAACS_PATH") == makemkv_module():
                 load_makemkv()  # a pipeline subprocess started for a disc MakeMKV opened
             # find_library does not look in Homebrew's folder on Apple Silicon
             candidates += [f"{folder}/{n}" for folder in _HOMEBREW_LIB_DIRS for n in _names(name)]

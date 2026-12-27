@@ -1357,6 +1357,40 @@ def test_decrypt_backends(monkeypatch: pytest.MonkeyPatch) -> None:
                                               "LIBBDPLUS_PATH": "libmmbd"}
 
 
+def test_makemkv_attempt_on_windows_names_and_loads_its_dll(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # MakeMKV's file is libmmbd64.dll there: named "libmmbd", libbluray used
+    # libaacs and libbdplus again and a BD+ disc without a table was refused (#289)
+    (tmp_path / "MakeMKV").mkdir()
+    (tmp_path / "MakeMKV" / "libmmbd64.dll").touch()
+    monkeypatch.setattr(osplatform, "MACOS", False)
+    monkeypatch.setattr(osplatform, "WINDOWS", True)
+    monkeypatch.setenv("PROGRAMFILES(X86)", str(tmp_path))
+    for name in ("LIBAACS_PATH", "LIBBDPLUS_PATH"):
+        monkeypatch.delenv(name, raising=False)
+    events: list[str] = []
+
+    class Disc(FakeBluray):
+        def __init__(self, path: str) -> None:
+            names = [os.environ.get(k, "") for k in ("LIBAACS_PATH", "LIBBDPLUS_PATH")]
+            events.append(f"open {names}")
+            mmbd = names == ["libmmbd64", "libmmbd64"]   # what libbluray can find
+            super().__init__(protection="AACS + BD+",
+                             aacs_library="libmmbd" if mmbd else "libaacs",
+                             bdplus_library="libmmbd" if mmbd else "libbdplus")
+
+    def no_table(path: str) -> bool:
+        return False
+
+    monkeypatch.setattr(bluray_module, "Disc", Disc)
+    monkeypatch.setattr(bluray_module, "bdplus_table_found", no_table)
+    monkeypatch.setattr(sources, "load_makemkv", lambda: events.append("load makemkv"))
+    _, info, env = sources._open_disc("E:")
+    assert info.bdplus_library == "libmmbd"
+    assert env == {"LIBAACS_PATH": "libmmbd64", "LIBBDPLUS_PATH": "libmmbd64"}
+    assert events == ["open ['', '']", "load makemkv", "open ['libmmbd64', 'libmmbd64']"]
+
+
 MMBD_ENV = {"LIBAACS_PATH": "libmmbd", "LIBBDPLUS_PATH": "libmmbd"}
 
 
@@ -1415,25 +1449,26 @@ def test_open_disc_loads_makemkv_only_for_its_own_attempt(
     # Windows: libmmbd64 loaded only for the MakeMKV attempt, so libbluray cannot
     # fall back to it while libaacs is tried and the log names the right backend (#207)
     events: list[str] = []
+    module = osplatform.makemkv_module()      # libmmbd64 when this runs on Windows
 
     class Disc(FakeBluray):
         def __init__(self, path: str) -> None:
             env = os.environ.get("LIBAACS_PATH")
             events.append(f"open {env}")
-            super().__init__(decrypted=env == "libmmbd")
+            super().__init__(decrypted=env == module)
 
     def load_makemkv() -> None:
         events.append("load makemkv")
 
     def both() -> list[dict[str, str]]:
-        return [{}, {"LIBAACS_PATH": "libmmbd", "LIBBDPLUS_PATH": "libmmbd"}]
+        return [{}, {"LIBAACS_PATH": module, "LIBBDPLUS_PATH": module}]
 
     monkeypatch.setattr(bluray_module, "Disc", Disc)
     monkeypatch.setattr(sources, "load_makemkv", load_makemkv)
     monkeypatch.setattr(sources, "_decrypt_backends", both)
     monkeypatch.delenv("LIBAACS_PATH", raising=False)
     sources._open_disc("/dev/sr0")
-    assert events == ["open None", "load makemkv", "open libmmbd"]
+    assert events == ["open None", "load makemkv", f"open {module}"]
 
 
 def test_open_disc_tries_every_backend(monkeypatch: pytest.MonkeyPatch) -> None:
