@@ -3,6 +3,7 @@ import itertools
 import json
 import logging
 import os
+import random
 import re
 import shutil
 import socket
@@ -278,6 +279,7 @@ def test_bluray_3d_commands(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 
 def test_bluray_2d(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     disc = FakeBluray(three_d=False, name="", volume_id="READY_PLAYER_ONE")
+    monkeypatch.setattr(disc, "titles", lambda: [Title("00080", 7300.0)])
     s = bluray(monkeypatch, tmp_path, disc,
                ["ita", "eng"])
     assert s.two_d and s.playlist == "00080"
@@ -343,7 +345,7 @@ class RegionVariantsBluray(FakeBluray):
 @pytest.mark.parametrize(("langs", "playlist", "chosen"), [
     (["ita"], "00091", ["ita"]),           # the playlist that offers the language asked for
     (["jpn"], "00092", ["jpn"]),
-    (["eng"], "00092", ["eng"]),           # both offer it: libbluray's order, as before
+    (["eng"], "00091", ["eng"]),           # both offer it: the lowest number
     (None, "00091", ["eng", "ita", "fra"]),  # all: the one with the most languages
 ])
 def test_bluray_region_variants_requested_audio(
@@ -365,17 +367,18 @@ def test_bluray_region_variants_every_language_listed(monkeypatch: pytest.Monkey
 def test_bluray_variant_with_other_content_is_not_taken(monkeypatch: pytest.MonkeyPatch,
                                                          tmp_path: Path) -> None:
     """#280: only a playlist with the same play items is the same movie: an equally
-    long cut on another clip keeps the longest title's place, even with the language."""
+    long title on another clip is not a variant of it: the lowest number is taken,
+    whatever the language."""
     read_file = RegionVariantsBluray.read_file
 
     def read(self: RegionVariantsBluray, path: str) -> bytes:
-        if path == "BDMV/PLAYLIST/00091.mpls":
-            return mpls([Item("00005", 0, 45_000 * 10650, [Stream(0x1105, "ita", 0x81)], PGS)])
+        if path == "BDMV/PLAYLIST/00092.mpls":
+            return mpls([Item("00005", 0, 45_000 * 10650, [Stream(0x1108, "jpn", 0x81)], PGS)])
         return read_file(self, path)
 
     monkeypatch.setattr(RegionVariantsBluray, "read_file", read)
-    s = bluray(monkeypatch, tmp_path, RegionVariantsBluray(), ["ita"])
-    assert s.playlist == "00092"
+    s = bluray(monkeypatch, tmp_path, RegionVariantsBluray(), ["jpn"])
+    assert s.playlist == "00091"
 
 
 def test_bluray_no_title(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -503,7 +506,7 @@ def test_bluray_all_on_single_title(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     assert disc.closed
 
 
-@pytest.mark.parametrize(("duration", "count"), [(200, 1), (300, 1), (301, 4)])
+@pytest.mark.parametrize(("duration", "count"), [(599, 1), (600, 4)])
 def test_bluray_all_on_short_titles(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
                                     duration: int, count: int) -> None:
     iso = tmp_path / "Movie.iso"
@@ -524,13 +527,13 @@ def test_bluray_all_on_short_titles(monkeypatch: pytest.MonkeyPatch, tmp_path: P
                                       [f"S01E{i:02} - Rick and Morty" for i in range(1, 5)])
 
 
-@pytest.mark.parametrize(("longest", "count"), [(1500, 1), (1490, 2)])
+@pytest.mark.parametrize(("longest", "count"), [(1951, 1), (1950, 2)])
 def test_bluray_all_on_duration_ratio(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
                                       longest: int, count: int) -> None:
     iso = tmp_path / "Movie.iso"
     iso.write_text("")
     disc = MultiEpisodeBluray({
-        "00001": [Item("00010", 0, 45_000 * 1000, audio=[Stream(0x1100, "eng", 0x81)])],
+        "00001": [Item("00010", 0, 45_000 * 1300, audio=[Stream(0x1100, "eng", 0x81)])],
         "00002": [Item("00020", 0, 45_000 * longest, audio=[Stream(0x1100, "eng", 0x81)])],
     })
 
@@ -562,8 +565,8 @@ def test_bluray_all_on_variants_of_one_episode(
     found = BlurayDiscSource.all_on(str(iso))
     assert len(found) == 1
     assert isinstance(found[0], BlurayDiscSource)
-    # Movie selection uses the longest original playlist, rather than the dedup winner.
-    assert (found[0].playlist, found[0].name) == ("00002", "Rick and Morty Staffel1")
+    # the one without the short clip appended (#349)
+    assert (found[0].playlist, found[0].name) == ("00001", "Rick and Morty Staffel1")
 
 
 @pytest.mark.parametrize(("dep_clips", "expected"), [
@@ -642,7 +645,7 @@ def test_playlist_titles_are_the_bluray_candidates(
                             (("00133", 90_000, 90_000 + 45_000 * 3599), 3599.0)]),
         ("00080", 7300.0, [(("00200", 0, 45_000 * 7300), 7300.0)])]
     # they are candidate titles as they are: the shared function takes them (what it
-    # picks from a disc is test_title_comparison.py's subject)
+    # picks from the recorded discs is test_recorded.py's subject)
     assert sources.PlaylistChoice(has_3d=True).choose(candidates)
 
     read_file = FakeBluray.read_file
@@ -756,7 +759,7 @@ def test_playlist_choice_extras_by_language() -> None:
         (["00002", "00001"], ["00011", "00012", "00020", "00022"])
 
 
-def test_bluray_all_on_only_play_all_playlists(
+def test_bluray_all_on_same_content_in_another_order(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     iso = tmp_path / "Series.iso"
     iso.write_text("")
@@ -771,13 +774,43 @@ def test_bluray_all_on_only_play_all_playlists(
 
     monkeypatch.setattr(sources, "_open_disc", open_disc)
     found = [s for s in BlurayDiscSource.all_on(str(iso)) if isinstance(s, BlurayDiscSource)]
-    # All titles are candidates again, ordered by the lowest-numbered play-all.
+    # one thing three times, not three episodes: the lowest number
     assert [(s.playlist, s.name, s.duration) for s in found] == [
-        ("00001", "S01E01 - Rick and Morty", 3600),
-        ("00003", "S01E02 - Rick and Morty", 3600),
-        ("00002", "S01E03 - Rick and Morty", 3600),
-    ]
+        ("00001", "Rick and Morty Staffel1", 3600)]
     assert disc.closed
+
+
+def test_bluray_all_on_obfuscated_playlists(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#306, #63: a movie in 12 clips among 300 fake playlists of the same clips in
+    shuffled order, each replaying some or missing some, and unreadable ones. The real
+    playlist, neither the first nor the longest, is the one offered. (A fake with every
+    clip exactly once, in another order, has the same content: nothing in the playlist
+    tells it apart; a real disc is recorded in #323.)"""
+    iso = tmp_path / "Movie.iso"
+    iso.write_text("")
+    rng = random.Random(306)      # noqa: S311 — the same disc every run
+    clips = [_movie(f"{n:05}", 8 + n % 3) for n in range(100, 112)]
+    playlists = {"00417": clips}
+    for n in range(300):
+        shuffled = rng.sample(clips, len(clips))
+        fake = shuffled[:-rng.randint(1, 4)] if n % 2 else shuffled + shuffled[:rng.randint(1, 4)]
+        playlists[f"{200 + n + (n >= 217):05}"] = fake
+    unreadable = {f"{n:05}" for n in range(600, 650)}
+    disc = MultiEpisodeBluray(dict(sorted((playlists | dict.fromkeys(unreadable, clips)).items())),
+                              name="Movie", volume_id="MOVIE")
+    read_file = MultiEpisodeBluray.read_file
+
+    def read(self: MultiEpisodeBluray, path: str) -> bytes:
+        return b"not MPLS" if path[-10:-5] in unreadable else read_file(self, path)
+
+    def open_disc(path: str) -> tuple[MultiEpisodeBluray, DiscInfo, dict[str, str]]:
+        return disc, disc.info(), {}
+
+    monkeypatch.setattr(MultiEpisodeBluray, "read_file", read)
+    monkeypatch.setattr(sources, "_open_disc", open_disc)
+    found = [s for s in BlurayDiscSource.all_on(str(iso)) if isinstance(s, BlurayDiscSource)]
+    assert [(s.playlist, s.name) for s in found] == [("00417", "Movie")]
 
 
 def test_bluray_all_on_no_play_all_keeps_playlist_order(
@@ -917,8 +950,8 @@ def test_bluray_all_on_3d_movie(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 
 @pytest.mark.parametrize("extra", [
     {},
-    # a 3D montage of 5 minutes from each episode: not a play-all of the whole parts
-    {"00003": [Item("00010", 0, 45_000 * 300), Item("00020", 0, 45_000 * 300)]},
+    # a 3D montage of under 5 minutes from each episode: not a play-all of the whole parts
+    {"00003": [Item("00010", 0, 45_000 * 299), Item("00020", 0, 45_000 * 300)]},
 ])
 def test_bluray_all_on_3d_series_without_play_all(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path, extra: dict[str, list[Item]]) -> None:
@@ -1022,6 +1055,7 @@ def test_bluray_uniform_lang_label_episode_without_audio(
     disc = MultiEpisodeBluray({
         "00001": [ep("00010", [])],
         "00002": [ep("00020", [Stream(0x1100, "ita", 0x81), Stream(0x1101, "eng", 0x81)])],
+        "00003": [ep("00030", [Stream(0x1100, "ita", 0x81), Stream(0x1101, "eng", 0x81)])],
     }, name="Firefly - Blu-ray", volume_id="FIREFLY")
 
     def open_disc(path: str) -> tuple[MultiEpisodeBluray, DiscInfo, dict[str, str]]:
@@ -1029,7 +1063,8 @@ def test_bluray_uniform_lang_label_episode_without_audio(
 
     monkeypatch.setattr(sources, "_open_disc", open_disc)
     found = [s for s in BlurayDiscSource.all_on(str(iso)) if isinstance(s, BlurayDiscSource)]
-    assert [[v.label for v in s.variants()] for s in found] == [[""], ["ITA", "ENG"]]
+    assert [[v.label for v in s.variants()] for s in found] == \
+        [[""], ["ITA", "ENG"], ["ITA", "ENG"]]
 
 
 @pytest.mark.parametrize(("name", "expected"), [
@@ -1260,27 +1295,6 @@ def test_content_hash_none_on_read_error(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 NO_EXTRAS: list[str] = []
-
-
-@pytest.mark.parametrize(("langs", "expected"), [
-    # second copy of each episode with fewer dubs, plus a bonus: split
-    (["ie", "ie", "ie", "e", "e", "e"], (["ie"] * 3, ["e"] * 3)),
-    # second copy plus bonuses (Rick and Morty S1: 11 + 12)
-    (["ie"] * 11 + ["e"] * 12, (["ie"] * 11, ["e"] * 12)),
-    # the last episodes were never dubbed: all stay episodes
-    (["ji"] * 7 + ["j"] * 3, (["ji"] * 7 + ["j"] * 3, NO_EXTRAS)),
-    # two episodes carry one more dub: they are not "the episodes"
-    (["eis"] * 2 + ["ei"] * 7, (["eis"] * 2 + ["ei"] * 7, NO_EXTRAS)),
-    # a single episode missing a dub stays an episode
-    (["ie", "ie", "ie", "e"], (["ie", "ie", "ie", "e"], NO_EXTRAS)),
-    # no group holds every other group's languages: no split
-    (["ie", "ie", "ef", "ef"], (["ie", "ie", "ef", "ef"], NO_EXTRAS)),
-    # all the same: no split
-    (["ie", "ie"], (["ie", "ie"], NO_EXTRAS)),
-])
-def test_split_extras(langs: list[str], expected: tuple[list[str], list[str]]) -> None:
-    episodes, extras = sources._split_extras(langs, frozenset)
-    assert (episodes, extras) == expected
 
 
 def test_bluray_partial_injection_closes_own_disc(monkeypatch: pytest.MonkeyPatch,

@@ -232,6 +232,24 @@ def test_episodes_that_were_not_dubbed() -> None:
     assert Neutral().choose([*dubbed, *others]) == Choice(dubbed, others)
 
 
+@pytest.mark.parametrize(("langs", "extras"), [
+    (["ie"] * 11 + ["e"] * 12, 12),            # a second set plus a bonus (Rick and Morty S1)
+    (["ie"] * 3 + ["e"] * 3, 3),
+    (["ji"] * 7 + ["j"] * 3, 0),               # the last episodes were never dubbed
+    (["eis"] * 2 + ["ei"] * 7, 0),             # two episodes carry one more dub
+    (["ie"] * 3 + ["e"], 0),                   # a single episode misses a dub
+    (["ie", "ie", "ef", "ef"], 0),             # no one has every other's languages
+    (["ie"] * 2, 0),
+])
+def test_a_second_set_of_episodes(langs: list[str], extras: int) -> None:
+    """Titles of the same length: the ones in fewer languages are extras only if they
+    are about as many as the others."""
+    titles = [Fake(n, 1320.0, (Segment(n, 1320.0),), frozenset(ls))
+              for n, ls in enumerate(langs, 1)]
+    kept = len(titles) - extras
+    assert Neutral().choose(titles) == Choice(titles[:kept], titles[kept:])
+
+
 def test_a_film_in_two_versions_with_no_content_in_common() -> None:
     """As long to the second, and as long as a film; two episodes may be."""
     assert numbers(choose_titles([title(1, *content("abc", 100)),

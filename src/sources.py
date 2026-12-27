@@ -718,86 +718,11 @@ def _pick_audio[T: AudioTrack](audio: list[T], langs: list[str] | None,
     return audio[:1]
 
 
-# extras / episodes count for _split_extras: one bonus title per episode, plus a few more
-EXTRAS_RATIO = (0.8, 1.5)
-# a 3D play-all at least this share of its parts together is a movie split in parts (#67):
-# a montage of excerpts is not
-EPISODES_WHOLE = 0.95
-
-
-def _split_extras[T](titles: list[T], langs_of: Callable[[T], frozenset[str]]
-                     ) -> tuple[list[T], list[T]]:
-    """Split a series' titles into episodes and extras by their audio languages.
-
-    A heuristic: the disc does not say which titles are bonus material; with --lookup, the
-    roles TheDiscDB gives replace it for a disc it knows (#69). Built for Rick and Morty S1,
-    German edition
-    (#137): 11 episodes in ita+eng, then 11 eng-only animatics of the same episodes and a
-    featurette. The group whose languages include every other group's, and has more of
-    them, is the episodes; the rest are extras. Only when the extras look like a second set:
-    about as many titles as the episodes (EXTRAS_RATIO), and at least 2 on each side.
-    A series whose last episodes were never dubbed (7 dubbed, 3 not), or where a few
-    episodes carry one more dub, keeps all its episodes. Otherwise: all episodes.
-    """
-    groups: dict[frozenset[str], list[T]] = {}
-    for t in titles:
-        groups.setdefault(langs_of(t), []).append(t)
-    if len(groups) < 2:
-        return titles, []
-    richest = max(groups, key=len)
-    if not all(g < richest for g in groups if g != richest):
-        return titles, []
-    episodes = groups[richest]
-    extras = [t for t in titles if langs_of(t) != richest]
-    low, high = EXTRAS_RATIO
-    if len(episodes) < 2 or len(extras) < 2 or \
-            not low * len(episodes) <= len(extras) <= high * len(episodes):
-        return titles, []
-    return episodes, extras
-
-
-def _play_alls(titles: list[bluray.Title], items_by_playlist: dict[str, list[PlayItem]],
-               sigs: dict[str, str]) -> set[str]:
-    """Playlists that chain the opening clips of at least two other titles: "play all"
-    playlists. They start with the same clip as an episode, so they must be set aside
-    before deduplicating by opening clip: with a lower playlist number one would
-    otherwise be kept in place of that episode, and its double length would make the
-    disc fail the similar-duration test.
-    """
-    found: set[str] = set()
-    for t in titles:
-        others = {sigs[o.playlist] for o in titles if o.playlist != t.playlist}
-        clips = {it.clip for it in items_by_playlist.get(t.playlist, [])}
-        if len(clips & others) >= 2:
-            found.add(t.playlist)
-    return found
-
-
-def _play_all_order(titles: list[bluray.Title], items_by_playlist: dict[str, list[PlayItem]],
-                    episodes: list[bluray.Title], sigs: dict[str, str]
-                    ) -> list[bluray.Title] | None:
-    """The play-all playlist among `titles`, if any: one whose PlayItems visit the
-    opening clip of every title in `episodes` (`sigs`: playlist -> opening clip)
-    exactly once, in sequence (docs/RESEARCH.md, Q4). That sequence is
-    the authoritative episode order, more reliable than sorting by playlist number
-    (which may reflect authoring order, not air order). None when no such title is
-    found: the caller keeps the current playlist-number order.
-    """
-    by_sig = {sigs[t.playlist]: t for t in episodes}
-    wanted = set(by_sig)
-    for t in titles:
-        clips = [it.clip for it in items_by_playlist.get(t.playlist, [])]
-        matches = [c for c in clips if c in wanted]
-        if len(matches) == len(wanted) and set(matches) == wanted:
-            return [by_sig[c] for c in matches]
-    return None
-
-
 @dataclass(frozen=True)
 class PlaylistTitle:
     """A Blu-ray playlist as title_choice.TitleChoice sees it (#181): its
     segments are its play items, keyed by (clip, in time, out time). Made by
-    playlist_titles(); all_on() keeps its own rules until #306."""
+    playlist_titles()."""
     playlist: str
     duration: float
     items: list[PlayItem]
@@ -834,8 +759,7 @@ def _offered(items: list[PlayItem], audio_langs: list[str] | None) -> int:
 
 class PlaylistChoice(title_choice.TitleChoice[PlaylistTitle]):
     """The shared choice on a Blu-ray's playlists, with what only a Blu-ray has: 3D,
-    and the region variants that differ in audio languages (#350). all_on() switches
-    to it in #306."""
+    and the region variants that differ in audio languages (#350)."""
 
     def __init__(self, has_3d: bool, audio_langs: list[str] | None = None) -> None:
         self.has_3d = has_3d
@@ -881,50 +805,38 @@ class PlaylistChoice(title_choice.TitleChoice[PlaylistTitle]):
 def playlist_titles(disc: bluray.Disc, path: str) -> list[PlaylistTitle]:
     """Every playlist libbluray lists, by number, with its play items: the
     candidates of PlaylistChoice on a Blu-ray. A playlist whose MPLS
-    cannot be parsed is skipped and logged, as all_on() does (#63)."""
+    cannot be parsed, often an extra, is skipped and logged: it must not take the
+    whole disc down (#63, #65)."""
     found: list[PlaylistTitle] = []
     for t in sorted(disc.titles(), key=lambda t: t.playlist):
         try:
             items = parse_mpls(disc.read_file(f"BDMV/PLAYLIST/{t.playlist}.mpls"))
-        except Exception as e:  # noqa: BLE001 — #65: malformed MPLS, as in all_on()
+        except Exception as e:  # noqa: BLE001 — malformed MPLS: skip the playlist
             log.warning("%s: playlist %s skipped: %s", path, t.playlist, e)
             continue
         found.append(PlaylistTitle(t.playlist, t.duration, items))
     return found
 
 
-def _movie_title(path: str, disc: bluray.Disc, info: bluray.DiscInfo,
-                 audio_langs: list[str] | None = None
-                 ) -> tuple[bluray.Title, list[PlayItem], bool, list[list[PlayItem]]]:
-    """The movie on a Blu-ray: (title, its play items, 2D?, the play items of every
-    variant of it, the title's own first). The longest title whose
-    clips all have an MVC dependent view when the disc is 3D, else the longest one.
-    #280: among playlists with the same play items (region variants of one movie,
-    each listing only its market's audio tracks), the one that offers the most of
-    `audio_langs`, or of languages when every one is wanted (None)."""
-    titles = sorted(disc.titles(), key=lambda t: -t.duration)
-    if not titles:
-        raise OSError(f"{path}: no title found")
-    readable: list[tuple[bluray.Title, list[PlayItem]]] = []
-    for title in titles:
-        try:
-            items = parse_mpls(disc.read_file(f"BDMV/PLAYLIST/{title.playlist}.mpls"))
-        except Exception as e:  # noqa: BLE001 — #65: malformed MPLS, as in all_on()
-            log.warning("%s: playlist %s skipped: %s", path, title.playlist, e)
-            continue
-        readable.append((title, items))
-    if not readable:
-        raise OSError(f"{path}: no readable title")
-    in_3d = [(t, items) for t, items in readable
-             if info.has_3d and items and all(it.dep_clip for it in items)]
-    movie = (in_3d or readable)[0]
+def _no_title(path: str, disc: bluray.Disc) -> OSError:
+    return OSError(f"{path}: no {'readable title' if disc.titles() else 'title found'}")
 
-    def content(items: list[PlayItem]) -> list[tuple[str, str, int, int]]:
-        return [(it.clip, it.dep_clip, it.in_time, it.out_time) for it in items]
 
-    variants = [r for r in readable if content(r[1]) == content(movie[1])]
-    title, items = max(variants, key=lambda r: _offered(r[1], audio_langs))    # the first on a tie
-    return title, items, not in_3d, [items, *(r[1] for r in variants if r[1] is not items)]
+def _movie_title(parsed: list[PlaylistTitle], info: bluray.DiscInfo,
+                 audio_langs: list[str] | None = None) -> PlaylistTitle:
+    """The one title to play from a Blu-ray when a single one is wanted: of what
+    PlaylistChoice offers, the longest, on a 3D disc the longest in 3D."""
+    offered = PlaylistChoice(info.has_3d, audio_langs).choose(parsed).titles
+    return max(offered, key=lambda t: (info.has_3d and _is_3d(t.items), t.duration))
+
+
+def _region_variants(title: PlaylistTitle, parsed: Sequence[PlaylistTitle]) -> list[PlaylistTitle]:
+    """The playlists with the same play items as `title`, itself first: region variants,
+    each listing only its market's audio tracks (#280)."""
+    def played(t: PlaylistTitle) -> list[tuple[str, str, int, int]]:
+        return [(it.clip, it.dep_clip, it.in_time, it.out_time) for it in t.items]
+
+    return [title, *(t for t in parsed if t is not title and played(t) == played(title))]
 
 
 def _apply_uniform_lang_label(sources: Sequence[Source]) -> None:
@@ -1009,37 +921,16 @@ class BlurayDiscSource(DiscSource):
         """
         disc, info, env = _open_disc(path)
         try:
-            titles = sorted(disc.titles(), key=lambda t: t.playlist)
-            # Read the first clip of each playlist to deduplicate alternate-audio/subtitle
-            # variants: same opening clip = same episode (variants may append short clips
-            # for language cards or warnings; one title per episode is kept, see the dedup below).
-            # The full PlayItem list is kept too, to find a play-all playlist afterwards.
-            langs: dict[str, frozenset[str]] = {}
-            items_by_playlist: dict[str, list[PlayItem]] = {}
-            malformed: set[str] = set()
-
-            def first_clip(t: bluray.Title) -> str:
-                try:
-                    items = parse_mpls(disc.read_file(f"BDMV/PLAYLIST/{t.playlist}.mpls"))
-                    items_by_playlist[t.playlist] = items
-                    # every play item: an intro clip may carry other audio than the episode
-                    langs[t.playlist] = frozenset(a.lang for it in items for a in it.audio)
-                    return items[0].clip if items else t.playlist
-                except Exception as e:  # noqa: BLE001 — malformed MPLS: skip the playlist
-                    log.warning("%s: playlist %s skipped: %s", path, t.playlist, e)
-                    malformed.add(t.playlist)
-                    return t.playlist
-            sigs = {t.playlist: first_clip(t) for t in titles}
-            # #63: a broken playlist (often an extra) must not take the whole disc down,
-            # nor weigh in the play-all, dedup and episode checks below
-            titles = [t for t in titles if t.playlist not in malformed]
+            titles = playlist_titles(disc, path)
 
             # one title: nothing to choose, no query (_lookup); the hash all the same
             facts.content_hash = _content_hash(disc)
             roles = _lookup(path, facts, [t.playlist for t in titles], lookup_enabled)
             choice = _choice_by_role(
-                titles, roles, key=lambda t: t.playlist, sig=lambda t: sigs[t.playlist],
-                is_3d=lambda t: _is_3d(items_by_playlist.get(t.playlist)), has_3d=info.has_3d)
+                titles, roles, key=lambda t: t.playlist,
+                # same opening clip: variants of one title
+                sig=lambda t: t.items[0].clip if t.items else t.playlist,
+                is_3d=lambda t: _is_3d(t.items), has_3d=info.has_3d)
             if choice is not None:
                 log.info("%s: titles chosen as TheDiscDB lists them", path)
                 episodes_found: list[Source] = [
@@ -1059,70 +950,28 @@ class BlurayDiscSource(DiscSource):
                     cls(path, audio_langs, _title=choice.movie, _disc=disc, _info=info, _env=env)]
                 return movie_found + episodes_found
 
-            if len(titles) < 2:
-                return [cls(path, audio_langs, _disc=disc, _info=info, _env=env)]
-
-            # "Play all" playlists are set aside first: they only give the episode order.
-            play_all_ids = _play_alls(titles, items_by_playlist, sigs)
-            play_alls = [t for t in titles if t.playlist in play_all_ids]
-            candidates = [t for t in titles if t.playlist not in play_all_ids] or titles
-
-            # Deduplicate: keep only one title per opening clip, removing
-            # alternate-audio/subtitle variants. On a 3D disc the 3D variant of an
-            # episode (#189), else the lowest playlist number.
-            best_by_sig: dict[str, bluray.Title] = {}
-            sig_order: list[str] = []
-            for t in candidates:
-                sig = sigs[t.playlist]
-                if sig not in best_by_sig:
-                    sig_order.append(sig)
-                    best_by_sig[sig] = t
-                elif info.has_3d and not _is_3d(items_by_playlist.get(best_by_sig[sig].playlist)) \
-                        and _is_3d(items_by_playlist.get(t.playlist)):
-                    best_by_sig[sig] = t
-            unique = [best_by_sig[sig] for sig in sig_order]
-
-            if len(unique) >= 2:
-                by_dur = sorted(unique, key=lambda t: -t.duration)
-                longest, shortest = by_dur[0].duration, by_dur[-1].duration
-                # All titles long enough and similar enough in duration → episodes
-                if shortest > 300 and longest / shortest < 1.5:
-                    episodes, extras = _split_extras(
-                        unique, lambda t: langs.get(t.playlist, frozenset()))
-                    # #67: on a 3D disc, a 3D play-all of every part is a movie split in
-                    # parts (Tron: Legacy 3D), not a series: that play-all is the movie.
-                    # As long as the parts together: a montage of excerpts is not it.
-                    parts = sum(t.duration for t in episodes)
-                    movie = next((p for p in play_alls if info.has_3d
-                                  and p.duration >= EPISODES_WHOLE * parts
-                                  and _play_all_order([p], items_by_playlist, episodes, sigs)
-                                  and all(it.dep_clip for it in items_by_playlist[p.playlist])),
-                                 None)
-                    if movie is not None:
-                        return [cls(path, audio_langs, _title=movie,
-                                    _disc=disc, _info=info, _env=env)]
-                    play_all_order = _play_all_order(play_alls, items_by_playlist, episodes, sigs)
-                    if play_all_order is not None:
-                        episodes = play_all_order
-                    online_titles = [roles[t.playlist].title if t.playlist in roles else None
-                                     for t in episodes]
-                    found: list[Source] = [cls(path, audio_langs, _title=t, _episode=i,
-                                               _online_title=online_titles[i - 1],
-                                               _disc=disc, _info=info, _env=env)
-                                           for i, t in enumerate(episodes, 1)]
-                    found += [cls(path, audio_langs, _title=t, _episode=i, _extra=True,
-                                  _online_title=roles[t.playlist].title
-                                  if t.playlist in roles else None,
-                                  _disc=disc, _info=info, _env=env)
-                              for i, t in enumerate(extras, 1)]
-                    _apply_uniform_lang_label(found)
-                    return found
-            return [cls(path, audio_langs, _disc=disc, _info=info, _env=env)]
+            if not titles:
+                raise _no_title(path, disc)
+            offered = PlaylistChoice(info.has_3d, audio_langs).choose(titles)
+            episodes, extras = offered.titles, offered.extras
+            if len(episodes) < 2:
+                return [cls(path, audio_langs, _title=episodes[0],
+                            _variants=_region_variants(episodes[0], titles),
+                            _disc=disc, _info=info, _env=env)]
+            found: list[Source] = [
+                cls(path, audio_langs, _title=t, _episode=i, _extra=extra,
+                    _online_title=roles[t.playlist].title if t.playlist in roles else None,
+                    _disc=disc, _info=info, _env=env)
+                for group, extra in ((episodes, False), (extras, True))
+                for i, t in enumerate(group, 1)]
+            _apply_uniform_lang_label(found)
+            return found
         finally:
             disc.close()
 
     def __init__(self, path: str, audio_langs: list[str] | None = None,
-                 _title: bluray.Title | None = None, _episode: int = 0, _extra: bool = False,
+                 _title: PlaylistTitle | None = None,
+                 _variants: Sequence[PlaylistTitle] = (), _episode: int = 0, _extra: bool = False,
                  _online_title: str | None = None, _online_season: int | None = None,
                  _disc: bluray.Disc | None = None, _info: bluray.DiscInfo | None = None,
                  _env: dict[str, str] | None = None) -> None:
@@ -1137,14 +986,15 @@ class BlurayDiscSource(DiscSource):
             disc, info, self.env = _open_disc(path)
             opened_here = True
         try:
-            if _title is not None:
-                # specific title supplied by all_on() for a multi-episode disc
-                items = parse_mpls(disc.read_file(f"BDMV/PLAYLIST/{_title.playlist}.mpls"))
-                self.two_d = not info.has_3d or not (items and all(it.dep_clip for it in items))
-                title, variants = _title, [items]
-            else:
-                title, items, self.two_d, variants = _movie_title(path, disc, info, audio_langs)
-            self.playlist: str = title.playlist
+            if _title is None:
+                parsed = playlist_titles(disc, path)
+                if not parsed:
+                    raise _no_title(path, disc)
+                _title = _movie_title(parsed, info, audio_langs)
+                _variants = _region_variants(_title, parsed)
+            items = _title.items
+            self.two_d = not (info.has_3d and _is_3d(items))
+            self.playlist: str = _title.playlist
             self.items: list[PlayItem] = items
             self.clips: dict[str, tuple[Clip, Clip | None]] = {}
             for it in items:
@@ -1176,7 +1026,7 @@ class BlurayDiscSource(DiscSource):
         # of every variant of the movie, so a language only a market's playlist lists
         # (#280) is still offered by the tray
         self.all_audio_langs = list(dict.fromkeys(
-            a.lang for v in variants if v for a in v[0].audio))
+            a.lang for v in _variants or [_title] if v.items for a in v.items[0].audio))
         self.audio_pids = [a.pid for a in chosen_audio]
         self.audio_langs = [a.lang for a in chosen_audio]
         self.audio_desc = ", ".join(f"{a.pid:#x} {a.lang} {a.codec}"
