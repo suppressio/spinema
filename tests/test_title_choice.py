@@ -247,6 +247,15 @@ def test_a_film_with_scenes_in_each_language() -> None:
                                   title(2, common, *content("def", 55))])) == [1]
 
 
+def test_a_title_with_no_content_is_never_chosen() -> None:
+    """A dummy of a copy protection: it has a duration and nothing to play."""
+    dummy = Fake(1, 45 * 60.0, ())
+    episodes = [title(n, *content(keys, 45)) for n, keys in enumerate(("abc", "def"), 2)]
+    assert Neutral().choose([dummy, *episodes]) == Choice(episodes)
+    short = title(2, *content("x", 5))
+    assert choose_titles([dummy, short]) == [short]
+
+
 def test_short_episodes() -> None:
     episodes = [title(n, *content(keys, 11)) for n, keys in enumerate(("ab", "cd", "ef"), 1)]
     assert choose_titles(episodes) == episodes

@@ -143,7 +143,7 @@ class TitleChoice[T: Candidate[Ordered]](ABC):
         candidates = self.candidates(parsed)
         content = self._without_variants(self._contents(candidates))
         if not content:
-            return Choice([max(candidates, key=lambda t: t.duration)])
+            return Choice([max(candidates, key=lambda t: (bool(t.segments), t.duration))])
         play_alls = self._play_alls(content)
         listed = self._listed(content, play_alls)
         for n in play_alls:
@@ -171,6 +171,9 @@ class TitleChoice[T: Candidate[Ordered]](ABC):
             content = content_of(t)
             if t.duration < LEAST:
                 log.debug("%s: short (under %d minutes)", self.name(t), LEAST // 60)
+                continue
+            if not content:
+                log.debug("%s: fake title (nothing to play)", self.name(t))
                 continue
             if len(content) != len(t.segments):       # a real title plays each once
                 log.debug("%s: fake title (plays a segment twice)", self.name(t))
