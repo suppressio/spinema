@@ -85,6 +85,11 @@ def shared(a: Content, b: Content) -> float:
     return sum(a[k] for k in a.keys() & b.keys())
 
 
+def _in_same_order(a: Content, b: Content) -> bool:
+    """Whether two titles play what they have in common in the same order."""
+    return [k for k in a if k in b] == [k for k in b if k in a]
+
+
 def _poorer(title: Candidate[Ordered], than: Candidate[Ordered]) -> bool:
     """Clue 2: a bonus is not dubbed or subtitled like the main titles. Fewer audio
     languages, or at most half the subtitles."""
@@ -218,10 +223,14 @@ class TitleChoice[T: Candidate[Ordered]](ABC):
         """The titles a play-all is made of: two or more, apart from each other, of
         lengths that go together, that fill it. Empty when `whole` is none. Taken from
         the shortest or from the longest, whichever splits it in more parts: a double
-        episode may be there with its halves."""
+        episode may be there with its halves. Where most of
+        them play its pieces in another order they are the fake titles of a copy
+        protection, and `whole` is the movie or one more of them."""
         title, plays = whole
         inside = [c for c in content.values() if c[0].duration < 0.9 * title.duration
                   and shared(c[1], plays) >= CONTAINED * c[0].duration]
+        if 2 * sum(_in_same_order(c, plays) for _, c in inside) < len(inside):
+            return []
         best: list[T] = []
         for longest_first in (False, True):
             found: list[tuple[T, Content]] = []

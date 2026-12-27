@@ -934,7 +934,7 @@ Nothing on a DVD or a Blu-ray says whether a title is the movie, an episode or a
 
 ### The data
 
-TheDiscDB holds, for each disc, every title with its duration, clips, audio languages and subtitles, and the role people gave it (movie, episode, extra...). 7,360 different discs could be judged: 5,602 Blu-rays (4K included) and 1,758 DVDs. The rule was written on half of them, by film or show, then corrected on a quarter; the last quarter was kept for the check below, and nothing was changed because of it. TheDiscDB is only the yardstick here: the rule reads the disc alone.
+TheDiscDB holds, for each disc, every title with its duration, clips, audio languages and subtitles, and the role people gave it (movie, episode, extra...). 7,360 different discs could be judged: 5,602 Blu-rays (4K included) and 1,758 DVDs. The rule was written on half of them, by film or show, then corrected on a quarter; the last quarter was kept for the check below. One choice was made after looking at it: how to recognise the fake titles of a copy protection, because a first attempt lost 30 more episodes there. TheDiscDB is only the yardstick here: the rule reads the disc alone.
 
 ### The clues, strongest first
 
@@ -948,18 +948,18 @@ A disc is right when every episode is offered and nothing else is taken for one,
 
 | Discs | Before | Now |
 |---|---|---|
-| Blu-ray series (674) | 66.9% | 83.7% |
+| Blu-ray series (674) | 66.9% | 83.5% |
 | DVD series (412) | 88.6% | 91.3% |
 | Blu-ray movies (735) | 93.5% | 95.2% |
 | DVD movies (144) | 81.9% | 91.7% |
 
-Episodes lost: from 791 to 185 of 3,742 on Blu-ray, from 107 to 60 of 1,850 on DVD.
+Episodes lost: from 791 to 187 of 3,742 on Blu-ray, from 107 to 60 of 1,850 on DVD.
 
 ### What still fails
 
 - A bonus as long as an episode with the same tracks, or a second version of an episode (extended, broadcast, with commentary): none of these clues tells it apart.
 - A disc with a single episode and long bonuses: on DVD it is right a little less often than before (23 of 28 discs, it was 25).
-- Fake titles with every clip once, in another order.
+- Fake titles with every clip once, in another order. Those with some clips missing or repeated are recognised, on simulated discs only: the data has no protected disc with its fake titles marked.
 
 ### Gaps
 
