@@ -256,6 +256,24 @@ def test_a_title_with_no_content_is_never_chosen() -> None:
     assert choose_titles([dummy, short]) == [short]
 
 
+def test_fake_titles_with_pieces_missing_are_no_episodes() -> None:
+    """A movie and the fake titles of a copy protection, each without some of its
+    pieces and in a scrambled order. Two of them may be apart and fill the movie, but
+    it is no play-all."""
+    a, b, c, d, e, g, h, i = content("abcdefgh", 120)
+    movie = title(5, a, b, c, d, e, g, h, i)
+    fakes = [title(1, c, a, d, b), title(2, i, e, h, g), title(3, g, b, a, c, e)]
+    assert Neutral().choose([*fakes, movie]) == Choice([movie])
+
+
+def test_a_play_all_of_episodes_with_content_in_common() -> None:
+    """Three episodes with one long recap, that the play-all plays once."""
+    recap, own = ("recap", 360.0), [("a", 840.0), ("b", 870.0), ("c", 900.0)]
+    episodes = [title(n, recap, part) for n, part in enumerate(own, 1)]
+    play_all = title(4, recap, *own)
+    assert Neutral().choose([*episodes, play_all]) == Choice(episodes)
+
+
 def test_short_episodes() -> None:
     episodes = [title(n, *content(keys, 11)) for n, keys in enumerate(("ab", "cd", "ef"), 1)]
     assert choose_titles(episodes) == episodes
