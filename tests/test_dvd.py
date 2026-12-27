@@ -159,14 +159,14 @@ def test_a_series_with_play_all() -> None:
     episodes = [run(45, 0), run(50, 100_000), run(48, 200_000)]
     play_all = [c for e in episodes for c in e]
     titles = in_one_title_set(play_all, *episodes, run(5, 300_000))
-    assert [t.number for t in dvd.choose_titles(titles)] == [2, 3, 4]
+    assert [t.number for t in dvd.choose_titles(titles).titles] == [2, 3, 4]
 
 
 def test_a_protected_series() -> None:
     """Fake titles: the same cells replayed, or in a scrambled order."""
     e1, e2, e3 = run(45, 0), run(50, 100_000), run(48, 200_000)
     fakes = in_one_title_set(e1 + e2 + e1 + e3, e1, e3 + e1 + e2, e2, e3)
-    assert [t.number for t in dvd.choose_titles(fakes)] == [2, 4, 5]
+    assert [t.number for t in dvd.choose_titles(fakes).titles] == [2, 4, 5]
 
 
 def test_nothing_looks_right() -> None:
@@ -177,13 +177,13 @@ def test_nothing_looks_right() -> None:
 
 def test_the_same_content_twice() -> None:
     movie = run(110, 0)
-    assert [t.number for t in dvd.choose_titles(in_one_title_set(movie, list(movie)))] == [1]
+    assert [t.number for t in dvd.choose_titles(in_one_title_set(movie, list(movie))).titles] == [1]
 
 
 def test_two_cuts_of_a_film_are_not_episodes() -> None:
     cut, extra = run(110, 0), DvdCell(600.0, 90_000, 99_999, 9, 1)
     theatrical, director = in_one_title_set(cut, [*cut[:2], extra, cut[2]])
-    assert [t.number for t in dvd.choose_titles([theatrical, director])] == [2]
+    assert [t.number for t in dvd.choose_titles([theatrical, director]).titles] == [2]
 
 
 @pytest.mark.parametrize(("disc", "numbers"), [
@@ -199,7 +199,7 @@ def test_titles_of_recorded_discs(disc: str, numbers: list[int]) -> None:
                       .read_text(encoding="utf-8"))
     parsed = [DvdTitle(t["number"], t["vts"], t["duration"], [dvd.Cell(**c) for c in t["cells"]])
               for t in data["titles"] if "error" not in t]
-    assert [t.number for t in dvd.choose_titles(parsed)] == numbers
+    assert [t.number for t in dvd.choose_titles(parsed).titles] == numbers
 
 
 def test_vob_read_is_tried_again(monkeypatch: pytest.MonkeyPatch) -> None:

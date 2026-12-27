@@ -4,12 +4,13 @@ letter in two titles is the same content (as one cell of a DVD, one clip range
 of a Blu-ray)."""
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Any
 
 import pytest
 
 import title_choice
-from title_choice import Segment, TitleChoice
+from title_choice import Choice, Segment, TitleChoice
 
 
 @dataclass(frozen=True)
@@ -18,6 +19,8 @@ class Fake:
     number: int | str
     duration: float
     parts: tuple[Segment, ...]
+    audio_languages: frozenset[str] = frozenset({"eng"})
+    subtitle_count: int = 0
 
     @property
     def segments(self) -> tuple[Segment, ...]:
@@ -32,7 +35,7 @@ class Neutral(TitleChoice[Fake]):
 
 
 def choose_titles(parsed: Sequence[Fake]) -> list[Fake]:
-    return Neutral().choose(parsed)
+    return Neutral().choose(parsed).titles
 
 
 def content(keys: str, minutes: float) -> tuple[tuple[str, float], ...]:
@@ -64,17 +67,16 @@ def numbers(found: list[Fake]) -> list[int | str]:
 
 def test_a_movie() -> None:
     """The movie, a 12-minute extra and a 45-minute documentary of its own content:
-    the movie. The extra is out at once (under 20 minutes), the documentary is long
-    enough but under half of the movie."""
+    the movie. The documentary is under half of the movie."""
     movie = title(1, *content("abcdefghijk", 110))
     extra = title(2, *content("xy", 12))
     documentary = title(3, *content("qrstuvwx", 45))
     assert numbers(choose_titles([movie, extra, documentary])) == [1]
 
 
-def test_twenty_minutes_is_the_least_a_title_lasts() -> None:
-    short = title(1, *content("ab", 20 - 1 / 60))
-    edge = title(2, *content("cd", 20))
+def test_ten_minutes_is_the_least_a_title_lasts() -> None:
+    short = title(1, *content("ab", 10 - 1 / 60))
+    edge = title(2, *content("cd", 10))
     assert choose_titles([short]) == [short]           # nothing passes: the longest title
     assert numbers(choose_titles([short, edge])) == [2]
 
@@ -127,19 +129,127 @@ def test_versions_of_one_film_are_not_episodes() -> None:
 
 def test_sharing_under_half_the_shorter_is_different_content() -> None:
     first = title(1, ("a", 1500.0), ("b", 500.0))
-    second = title(2, ("b", 500.0), ("c", 1500.0))     # 500 of 2000 s: 25%
+    second = title(2, ("b", 500.0), ("c", 1600.0))     # 500 of 2000 s: 25%
     assert numbers(choose_titles([first, second])) == [1, 2]
     half = title(3, ("a", 650.0), ("b", 650.0))
     half_again = title(4, ("b", 650.0), ("c", 650.0))     # exactly half: versions
     assert choose_titles([half, half_again]) == [half]
 
 
-def test_episodes_last_half_the_longest_or_more() -> None:
-    """Exactly half of the longest is an episode; under it is not."""
-    longest = title(3, *content("abcdef", 100))
-    half = title(1, *content("xyz", 50))
-    under = title(2, *content("uvw", 49))
-    assert numbers(choose_titles([longest, under, half])) == [1, 3]
+def test_episodes_last_half_the_usual_length_or_more() -> None:
+    """Not half of the longest: a double episode does not put the others out."""
+    double = title(3, *content("abcdef", 100))
+    usual = [title(4, *content("ghi", 45)), title(5, *content("jkl", 45))]
+    half, under = title(1, *content("xyz", 22.5)), title(2, *content("uvw", 22.4))
+    choice = Neutral().choose([double, under, half, *usual])
+    assert (numbers(choice.titles), numbers(choice.extras)) == ([1, 3, 4, 5], [2])
+
+
+def test_two_titles_are_a_series_if_close_in_length() -> None:
+    first, second = title(1, *content("ab", 40)), title(2, *content("cd", 60))
+    assert numbers(choose_titles([first, second])) == [1, 2]
+    movie, bonus = title(1, *content("ab", 120)), title(2, *content("cd", 70))
+    assert Neutral().choose([movie, bonus]) == Choice([movie])
+
+
+def test_a_play_all_tells_the_episodes_whatever_their_length() -> None:
+    """Clue 1 (#353): what a play-all lists is an episode, a short one and a double
+    one too, in its order; a bonus of another length is an extra."""
+    a, b = title(4, *content("abc", 19)), title(3, *content("def", 22))
+    double = title(2, *content("ghijkl", 60))
+    bonus = title(5, *content("xyz", 12))
+    choice = Neutral().choose([joined(1, a, double, b), double, b, a, bonus])
+    assert (numbers(choice.titles), numbers(choice.extras)) == ([4, 2, 3], [5])
+
+
+def test_a_play_all_with_a_card_after_each_episode() -> None:
+    """It still gives the order."""
+    a, b = title(2, *content("abc", 45)), title(1, *content("def", 45))
+    card = title(9, ("card", 5.0))
+    assert numbers(choose_titles([a, b, joined(3, a, card, b, card)])) == [2, 1]
+
+
+def test_a_protected_disc_gives_no_order() -> None:
+    """A fake title replays an episode: the one that plays them in another order is
+    fake too."""
+    a, b = title(1, *content("abc", 45)), title(2, *content("def", 45))
+    assert numbers(choose_titles([joined(8, b, a), a, b])) == [2, 1]
+    assert numbers(choose_titles([joined(8, b, a), joined(9, b, a, b), a, b])) == [1, 2]
+
+
+def test_the_extras_are_offered_one_by_one() -> None:
+    """Not the title that plays them all."""
+    episodes = [title(n, *content(keys, 45)) for n, keys in enumerate(("abc", "def", "ghi"), 1)]
+    bonuses = [title(n, *content(keys, 15)) for n, keys in enumerate(("jk", "lm"), 4)]
+    assert Neutral().choose([*episodes, *bonuses, joined(9, *bonuses)]) == \
+        Choice(episodes, bonuses)
+
+
+def test_a_play_all_may_leave_out_an_episode() -> None:
+    episodes = [title(n, *content(keys, 45)) for n, keys in enumerate(("abc", "def", "ghi"), 1)]
+    assert numbers(choose_titles([*episodes, joined(9, *episodes[:2])])) == [1, 2, 3]
+
+
+def test_a_play_all_of_the_extras_does_not_hide_the_movie() -> None:
+    movie = title(1, *content("abcdef", 110))
+    bonuses = [title(n, *content(keys, 12)) for n, keys in enumerate(("gh", "ij", "kl"), 2)]
+    assert Neutral().choose([movie, *bonuses, joined(9, *bonuses)]) == Choice([movie])
+    # nor when it is longer than the movie: its parts have fewer languages
+    dubbed = replace(movie, audio_languages=frozenset({"eng", "ita"}))
+    long = [title(n, *content(keys, 40)) for n, keys in enumerate(("mn", "op", "qr"), 5)]
+    assert Neutral().choose([dubbed, *long, joined(9, *long)]) == Choice([dubbed])
+
+
+def test_a_film_offered_in_clips_too_is_the_film() -> None:
+    """Its clips are of any length, not of lengths that go together."""
+    clips = [title(2, *content("ab", 70)), title(3, *content("cd", 12))]
+    film = joined(1, *clips)
+    assert Neutral().choose([film, *clips]) == Choice([film])
+
+
+@pytest.mark.parametrize("poor", [
+    {"audio_languages": frozenset({"eng"})},                     # not dubbed
+    {"audio_languages": frozenset({"eng", "ita"}), "subtitle_count": 2},   # few subtitles
+])
+def test_a_bonus_has_fewer_tracks(poor: dict[str, Any]) -> None:
+    """Clue 2 (#353): of any length, on a movie disc and on a series' disc."""
+    rich = {"audio_languages": frozenset({"eng", "ita"}), "subtitle_count": 5}
+    movie = replace(title(1, *content("abc", 100)), **rich)
+    bonus = replace(title(2, *content("xyz", 90)), **poor)
+    assert Neutral().choose([movie, bonus]) == Choice([movie])
+    episodes = [replace(title(n, *content(keys, 50)), **rich)
+                for n, keys in enumerate(("abc", "def", "ghi"), 3)]
+    assert Neutral().choose([bonus, *episodes]) == Choice(episodes, [bonus])
+
+
+def test_episodes_that_were_not_dubbed() -> None:
+    """Three dubbed episodes and one as long that is not: four. As many again that are
+    not: a second set of them, the extras (Rick and Morty's animatics, #137)."""
+    dubbed = [replace(title(n, *content(keys, 22)), audio_languages=frozenset({"eng", "ita"}))
+              for n, keys in enumerate(("abc", "def", "ghi"), 1)]
+    others = [title(n, *content(keys, 22)) for n, keys in enumerate(("jkl", "mno", "pqr"), 4)]
+    assert Neutral().choose([*dubbed, others[0]]) == Choice([*dubbed, others[0]])
+    assert Neutral().choose([*dubbed, *others]) == Choice(dubbed, others)
+
+
+def test_a_film_in_two_versions_with_no_content_in_common() -> None:
+    """As long to the second, and as long as a film; two episodes may be."""
+    assert numbers(choose_titles([title(1, *content("abc", 100)),
+                                  title(2, *content("def", 100))])) == [1]
+    assert numbers(choose_titles([title(1, *content("abc", 60)),
+                                  title(2, *content("def", 60))])) == [1, 2]
+
+
+def test_a_film_with_scenes_in_each_language() -> None:
+    """As long, with a fifth or more in common: versions, though most scenes differ."""
+    common = ("s", 1200.0)
+    assert numbers(choose_titles([title(1, common, *content("abc", 55)),
+                                  title(2, common, *content("def", 55))])) == [1]
+
+
+def test_short_episodes() -> None:
+    episodes = [title(n, *content(keys, 11)) for n, keys in enumerate(("ab", "cd", "ef"), 1)]
+    assert choose_titles(episodes) == episodes
 
 
 def test_episodes_come_in_title_order() -> None:
@@ -157,15 +267,8 @@ def test_numbers_may_be_playlist_ids() -> None:
 def test_nothing_passes_the_longest_title_is_offered() -> None:
     """A disc whose long titles all replay a segment: its longest one, as before."""
     replayed = title(1, *content("ab", 40), *content("ab", 40))
-    short = title(2, *content("x", 10))
+    short = title(2, *content("x", 9))
     assert choose_titles([short, replayed]) == [replayed]
-
-
-def test_the_thresholds_are_the_dvd_ones() -> None:
-    """Moved as they were from dvd.py: 20 minutes, half, 80%, 50%; and the
-    near-identical variant's extra (#349)."""
-    assert (title_choice.EPISODE_MIN, title_choice.EPISODE_RATIO, title_choice.CONTAINED,
-            title_choice.DISJOINT, title_choice.VARIANT_EXTRA) == (20 * 60, 0.5, 0.8, 0.5, 30)
 
 
 def test_the_shape_it_reads() -> None:
@@ -201,8 +304,8 @@ def test_a_play_all_holding_variants_is_still_a_play_all() -> None:
 
 
 class Reversed(Neutral):
-    """Hooks overridden: titles over 1000 are no candidates, the last version, episodes
-    in reverse title order."""
+    """Hooks overridden: titles over 1000 are no candidates, the last version, and a
+    title of two halves is one thing."""
 
     def candidates(self, parsed: Sequence[Fake]) -> Sequence[Fake]:
         return [t for t in parsed if int(t.number) <= 1000]
@@ -210,25 +313,25 @@ class Reversed(Neutral):
     def version(self, group: list[Fake]) -> Fake:
         return group[-1]
 
-    def series(self, episodes: list[Fake], parsed: Sequence[Fake]) -> list[Fake]:
-        self.seen = numbers(list(parsed))
-        return sorted(episodes, key=lambda t: str(t.number), reverse=True)
+    def is_whole(self, title: Fake, parts: list[Fake]) -> bool:
+        return len(parts) == 2
 
 
-def test_hooks_choose_the_version_and_the_order() -> None:
+def test_hooks() -> None:
     """A disc type may leave titles out before the passes (Blu-ray: the 2D version of
     a 3D title), keep another version than the longest or another of the titles with
-    the same content (the audio language), and order the episodes its way, looking at
-    every title of the disc (the play-all's order): #350."""
+    the same content (the audio language), and take a title and its
+    parts for one thing (a 3D movie in two halves): #350."""
     cut = content("abcd", 110)
     theatrical = title(1, *cut)
     director = title(2, cut[0], cut[1], ("x", 600.0), *cut[2:])
-    assert Reversed().choose([theatrical, director]) == [theatrical]
+    assert Reversed().choose([theatrical, director]) == Choice([theatrical])
     first, second = title(1, *content("abc", 45)), title(2, *content("def", 45))
     again = title(3, *parts_of(first))
-    choice = Reversed()
-    assert numbers(choice.choose([first, second, again, joined(1001, first, second)])) == [3, 2]
-    assert choice.seen == [1, 2, 3, 1001]
+    longer = title(1002, *content("xyz", 200))
+    assert numbers(Reversed().choose([first, second, again, longer]).titles) == [2, 3]
+    halves = Reversed().choose([joined(4, first, second), first, second])
+    assert halves == Choice([second])       # one thing, and version() takes the last
 
 
 def test_the_base_class_is_abstract() -> None:
@@ -246,19 +349,17 @@ def test_the_debug_log_says_why_each_title_is_dropped(caplog: pytest.LogCaptureF
     fake = title(7, ("a", 1500.0), ("a", 1500.0))
     long_cut = title(8, *content("gh", 30), *content("ijk", 60))
     short_cut = title(9, *content("gh", 30))
-    trailer = title(10, *content("pq", 21))
     with caplog.at_level(logging.DEBUG, logger="bd3d_fs"):
         chosen = choose_titles([play_all, *episodes, variant, again, extra, fake,
-                                long_cut, short_cut, trailer])
+                                long_cut, short_cut])
     assert numbers(chosen) == [2, 3, 8]
     assert caplog.messages == [
         "title 5: duplicate of title 3",
-        "title 6: extra (under 20 minutes)",
+        "title 6: short (under 10 minutes)",
         "title 7: fake title (plays a segment twice)",
         "title 4: variant of title 2 (+1 s)",
         "title 1: play-all",
         "title 9: version of title 8",
-        "title 10: short (under half of title 8)",
     ]
 
 

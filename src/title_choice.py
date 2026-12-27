@@ -1,31 +1,41 @@
 """title_choice.py — what to offer from a disc: the movie, or the episodes of a series.
 
 Disc-neutral. TitleChoice.choose() sees the titles of a disc through a small shape
-(Candidate): a number, a duration and segments (Segment), each a piece of
-content with a hashable key and a duration. The same content played by two
-titles has the same key: a DVD cell is keyed by (VTS, first sector, last
-sector) (dvd.py), a Blu-ray play item by (clip, in time, out time) (sources.py).
-Pure: no disc access, no I/O.
+(Candidate): a number, a duration, the audio languages, how many subtitles, and
+segments (Segment), each a piece of content with a hashable key and a duration. The
+same content played by two titles has the same key: a DVD cell is keyed by (VTS,
+first sector, last sector) (dvd.py), a Blu-ray play item by (clip, in time, out
+time) (sources.py). Pure: no disc access, no I/O.
 
-TitleChoice is a template method (#181, #349): the passes are shared, and a
-disc type subclasses it to name its titles in the log and, where it needs to,
-to override the hooks (which titles are candidates, which version of one thing
-is kept, what a series is offered as) with what only it knows (Blu-ray: 3D, the
-audio languages, the play-all's order, #350).
+No field of a disc says what a title is, so it is told from clues, the strongest
+first (#353, measured on the discs TheDiscDB catalogues: docs/RESEARCH.md):
+1. the content: a play-all lists the episodes, in order; shared content tells
+   duplicates, variants and cuts of one thing;
+2. the tracks: a bonus has fewer audio languages or subtitles than the main titles;
+3. the length, only for what is left: the episodes of a disc last about the same.
+
+TitleChoice is a template method (#181, #349): the rule is the same for every disc
+type. A disc type subclasses it to name its titles in the log and, where it needs
+to, to override a hook with what only it knows (Blu-ray: 3D, region variants).
 """
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Hashable, Sequence
-from dataclasses import dataclass
+from collections.abc import Hashable, Iterable, Sequence
+from dataclasses import dataclass, field
 from typing import Protocol, Self
 
 log = logging.getLogger("bd3d_fs")
 
-EPISODE_MIN = 20 * 60              # seconds: shorter titles are extras
-EPISODE_RATIO = 0.5                # titles at least this share of the longest: episodes
-CONTAINED = 0.8                    # share of a title inside another: it is part of it
-DISJOINT = 0.5                     # sharing less than this of the shorter: different content
-VARIANT_EXTRA = 30                 # seconds: a title's content plus at most this is a variant of it
+LEAST = 10 * 60          # seconds: shorter titles are not looked at
+VARIANT_EXTRA = 30       # seconds: a title's content plus at most this is a variant of it
+CONTAINED = 0.8          # share of a title inside another: it is part of it
+DISJOINT = 0.5           # sharing less than this of the shorter: different content
+PARTS_RATIO = 4          # a play-all's longest part to its shortest: a double episode, yes
+EPISODE_RATIO = 0.5      # an episode lasts at least this share of the usual length
+PAIR_RATIO = 1.5         # two titles alone are a series only if this close in length
+SAME_LENGTH = 0.05       # as long as an episode, give or take this share
+FILM_LENGTH = 80 * 60    # seconds: two titles this long, equal to the second, are one film
+SECOND_SET = (0.8, 1.5)  # extras / episodes: a second set of them, in fewer languages
 
 
 @dataclass(frozen=True)
@@ -56,8 +66,18 @@ class Candidate[N: Ordered](Protocol):
     @property
     def segments(self) -> Sequence[Segment]: ...
 
+    @property
+    def audio_languages(self) -> frozenset[str]: ...
+
+    @property
+    def subtitle_count(self) -> int: ...
+
 
 type Content = dict[Hashable, float]     # seconds of a title's content, by segment key
+
+
+def content_of(title: Candidate[Ordered]) -> Content:
+    return {s.key: s.duration for s in title.segments}
 
 
 def shared(a: Content, b: Content) -> float:
@@ -65,156 +85,243 @@ def shared(a: Content, b: Content) -> float:
     return sum(a[k] for k in a.keys() & b.keys())
 
 
+def _poorer(title: Candidate[Ordered], than: Candidate[Ordered]) -> bool:
+    """Clue 2: a bonus is not dubbed or subtitled like the main titles. Fewer audio
+    languages, or at most half the subtitles."""
+    return title.audio_languages < than.audio_languages or \
+        2 * title.subtitle_count <= than.subtitle_count > 0
+
+
+def _usual_length(titles: Iterable[Candidate[Ordered]]) -> float:
+    """How long the title in the middle of the disc's time lasts: the movie among its
+    bonuses, an episode among the others, however many short titles there are."""
+    lengths = sorted((t.duration for t in titles), reverse=True)
+    left = sum(lengths) / 2
+    for length in lengths:
+        left -= length
+        if left <= 0:
+            return length
+    return 0.0
+
+
+@dataclass(frozen=True)
+class Choice[T]:
+    """What to offer from a disc: the movie alone, or a series' episodes in order and
+    the other titles of the disc (`extras`)."""
+    titles: list[T]
+    extras: list[T] = field(default_factory=list["T"])
+
+
 class TitleChoice[T: Candidate[Ordered]](ABC):
     """The choice of what to offer, shared by every disc type. A subclass says
     how its titles are named in the log, and may override the hooks candidates(),
-    version() and series(); their defaults are the disc-neutral choice."""
+    version() and is_whole(); their defaults are the disc-neutral choice."""
 
     @abstractmethod
     def name(self, title: T) -> str:
         """The title as the log names it: "title 3", "playlist 00800"."""
 
     def candidates(self, parsed: Sequence[T]) -> Sequence[T]:
-        """Hook: the titles the passes look at, at least one; default: all. An
-        override logs those it leaves out."""
+        """Hook: the titles to look at, at least one; default: all. An override logs
+        those it leaves out."""
         return parsed
 
     def version(self, group: list[T]) -> T:
         """Hook: which of the versions (cuts) of one thing, or of two titles with
         the same content, is offered. `group` is longest first (the same content:
-        in the disc's order); must return one of its members. Default: the first.
-        A shorter one may then fall under half of the longest title (short)."""
+        in the disc's order); must return one of its members. Default: the first."""
         return group[0]
 
-    def series(self, episodes: list[T], parsed: Sequence[T]) -> list[T]:  # noqa: ARG002 — for overrides
-        """Hook: what a series is offered as, given its episodes (two or more) and
-        every title of the disc, play-alls included; default: the episodes in
-        title order."""
-        return sorted(episodes, key=lambda t: t.number)
+    def is_whole(self, title: T, parts: list[T]) -> bool:  # noqa: ARG002 — for overrides
+        """Hook: whether a title that plays all of `parts` is one thing cut in parts,
+        rather than a play-all of episodes. Default: never."""
+        return False
 
-    def _content(self, t: T) -> Content | None:
-        """What the title plays, or None if it is no candidate: an extra (under
-        EPISODE_MIN), or a fake title replaying a segment (a real one plays each once)."""
-        segments = list(t.segments)
-        if t.duration < EPISODE_MIN:
-            log.debug("%s: extra (under %d minutes)", self.name(t), EPISODE_MIN // 60)
-            return None
-        if len({s.key for s in segments}) != len(segments):
-            log.debug("%s: fake title (plays a segment twice)", self.name(t))
-            return None
-        return {s.key: s.duration for s in segments}
-
-    def choose(self, parsed: Sequence[T]) -> list[T]:
-        """What to offer from the disc: the movie, or the episodes of a series.
-        Judged on the content of the titles (their segments and their time), not on
-        their order or on the menus; passes in this order:
-        1. short titles (extras) and titles replaying a segment (fake titles of copy
-           protections: a real title plays each segment once) are left out;
-        2. titles with the same segments are one: version() picks it, by default
-           the first;
-        3. a title playing all of another one plus at most VARIANT_EXTRA seconds is
-           a variant of it (a clip added to each episode): left out (#349);
-        4. a title with >= 80% of its time inside each of two or more others that
-           barely overlap each other is a "play all": left out;
-        5. titles sharing half of the shorter one's time are versions (cuts) of one
-           thing: version() picks one, by default the longest;
-        6. of the rest, those of similar length (>= half the longest) are the
-           episodes, as series() orders them, if more than one; else the longest
-           is the movie.
-        Only the titles candidates() returns are looked at, by default all. A disc
-        where nothing passes gets its longest title. Each title left out is logged
-        at debug level with the reason."""
+    def choose(self, parsed: Sequence[T]) -> Choice[T]:
+        """What to offer from the disc. Each title left out is logged at debug level
+        with the reason. A disc where no title can be judged gets its longest one."""
         candidates = self.candidates(parsed)
-        by_number = {t.number: t for t in candidates}
-        content = self._contents(candidates)
-        content = self._without_variants(content, by_number)
-        content = self._without_play_alls(content, by_number)
-        kept = self._versions(content, by_number)
-        if not kept:
-            return [max(candidates, key=lambda t: t.duration)]
-        longest = max(kept, key=lambda t: t.duration)
-        episodes = [t for t in kept if t.duration >= EPISODE_RATIO * longest.duration]
-        for t in kept:
-            if t not in episodes:
-                log.debug("%s: short (under half of %s)", self.name(t), self.name(longest))
-        return self.series(episodes, parsed) if len(episodes) > 1 else [longest]
+        content = self._without_variants(self._contents(candidates))
+        if not content:
+            return Choice([max(candidates, key=lambda t: t.duration)])
+        play_alls = self._play_alls(content)
+        listed = self._listed(content, play_alls)
+        for n in play_alls:
+            log.debug("%s: play-all", self.name(content[n][0]))
+        sure = self._versions([content[n] for n in content if n in listed])
+        rest = self._versions(
+            [(t, c) for n, (t, c) in content.items()
+             if n not in play_alls and n not in listed
+             and not any(self._overlap((t, c), content[s.number]) for s in sure)])
+        episodes = self._episodes(sure, rest)
+        chosen = {t.number for t in episodes}
+        extras = sorted((t for t in rest if t.number not in chosen), key=lambda t: t.number)
+        if len(episodes) > 1:
+            return Choice(self._in_order(episodes, parsed), extras)
+        for t in extras:
+            log.debug("%s: bonus of %s", self.name(t), self.name(episodes[0]))
+        return Choice(episodes)
 
-    def _contents(self, candidates: Sequence[T]) -> dict[Ordered, Content]:
-        """Passes 1 and 2: the candidates' content, extras, fake titles and
-        duplicates left out."""
-        content: dict[Ordered, Content] = {}
+    def _contents(self, candidates: Sequence[T]) -> dict[Ordered, tuple[T, Content]]:
+        """The titles worth a look, with their content: no short ones, no fake ones of
+        copy protections, and of those with the same segments the one version() picks."""
+        found: dict[Ordered, tuple[T, Content]] = {}
         seen: dict[frozenset[Hashable], T] = {}
         for t in candidates:
-            c = self._content(t)
-            if c is None:
+            content = content_of(t)
+            if t.duration < LEAST:
+                log.debug("%s: short (under %d minutes)", self.name(t), LEAST // 60)
                 continue
-            key = frozenset(c)
+            if len(content) != len(t.segments):       # a real title plays each once
+                log.debug("%s: fake title (plays a segment twice)", self.name(t))
+                continue
+            key = frozenset(content)
             if key in seen:
                 first = seen[key]
-                chosen = self.version([first, t])
-                left_out = t if chosen.number == first.number else first
-                log.debug("%s: duplicate of %s", self.name(left_out), self.name(chosen))
+                kept = self.version([first, t])
+                left_out = t if kept.number == first.number else first
+                log.debug("%s: duplicate of %s", self.name(left_out), self.name(kept))
                 if left_out is t:
                     continue
-                del content[first.number]
+                del found[first.number]
             seen[key] = t
-            content[t.number] = c
-        return content
+            found[t.number] = (t, content)
+        return found
 
-    def _without_variants(self, content: dict[Ordered, Content],
-                          by_number: dict[Ordered, T]) -> dict[Ordered, Content]:
-        """Pass 3: a title playing all of another one plus at most VARIANT_EXTRA
-        seconds is left out; it is logged as a variant of the closest such one."""
-        totals = {n: sum(c.values()) for n, c in content.items()}
-        variants: dict[Ordered, Ordered] = {}
-        for n, plays in content.items():
-            inside = [m for m, c in content.items() if m != n and c.keys() < plays.keys()
-                      and totals[n] - totals[m] <= VARIANT_EXTRA]
-            if inside:
-                variants[n] = max(inside, key=lambda m: totals[m])
-        for n, closest in variants.items():
-            kept = closest
-            while kept in variants:            # a chain A < B < C: C is a variant of A
-                kept = variants[kept]
-            log.debug("%s: variant of %s (+%.0f s)", self.name(by_number[n]),
-                      self.name(by_number[kept]), totals[n] - totals[kept])
-        return {n: c for n, c in content.items() if n not in variants}
+    def _without_variants(self, content: dict[Ordered, tuple[T, Content]]
+                          ) -> dict[Ordered, tuple[T, Content]]:
+        """Without the titles playing all of another one plus at most VARIANT_EXTRA
+        seconds (a clip added to each episode, #349); each is logged as a variant of
+        the shortest such title."""
+        kept: dict[Ordered, tuple[T, Content]] = {}
+        for n, (t, plays) in content.items():
+            inside = [o for m, (o, c) in content.items() if m != n and c.keys() < plays.keys()
+                      and sum(plays.values()) - sum(c.values()) <= VARIANT_EXTRA]
+            if not inside:
+                kept[n] = (t, plays)
+                continue
+            base = min(inside, key=lambda o: o.duration)
+            log.debug("%s: variant of %s (+%.0f s)", self.name(t), self.name(base),
+                      t.duration - base.duration)
+        return kept
 
-    def _without_play_alls(self, content: dict[Ordered, Content],
-                           by_number: dict[Ordered, T]) -> dict[Ordered, Content]:
-        """Pass 4: a title with >= CONTAINED of each of two or more titles that
-        barely overlap each other is a play-all, left out."""
-        totals = {n: sum(c.values()) for n, c in content.items()}
+    @staticmethod
+    def _overlap(a: tuple[T, Content], b: tuple[T, Content]) -> bool:
+        """Two titles with half of the shorter one's time in common."""
+        return shared(a[1], b[1]) >= DISJOINT * min(a[0].duration, b[0].duration)
 
-        def play_all(n: Ordered) -> bool:
-            inside = [m for m in content
-                      if m != n and shared(content[m], content[n]) >= CONTAINED * totals[m]]
-            return sum(1 for m in inside if all(
-                shared(content[m], content[o]) < DISJOINT * min(totals[m], totals[o])
-                for o in inside if o != m)) >= 2
+    def _parts(self, whole: tuple[T, Content], content: dict[Ordered, tuple[T, Content]]
+               ) -> list[T]:
+        """The titles a play-all is made of: two or more, apart from each other, of
+        lengths that go together, that fill it. Empty when `whole` is none. Taken from
+        the shortest or from the longest, whichever splits it in more parts: a double
+        episode may be there with its halves."""
+        title, plays = whole
+        inside = [c for c in content.values() if c[0].duration < 0.9 * title.duration
+                  and shared(c[1], plays) >= CONTAINED * c[0].duration]
+        best: list[T] = []
+        for longest_first in (False, True):
+            found: list[tuple[T, Content]] = []
+            for c in sorted(inside, key=lambda c: c[0].duration, reverse=longest_first):
+                if not any(self._overlap(c, f) for f in found):
+                    found.append(c)
+            lengths = [t.duration for t, _ in found]
+            if len(found) > max(1, len(best)) and max(lengths) <= PARTS_RATIO * min(lengths) \
+                    and sum(shared(c, plays) for _, c in found) >= CONTAINED * title.duration:
+                best = [t for t, _ in found]
+        return best
 
-        found = [n for n in content if play_all(n)]
-        for n in found:
-            log.debug("%s: play-all", self.name(by_number[n]))
-        return {n: c for n, c in content.items() if n not in found}
+    def _play_alls(self, content: dict[Ordered, tuple[T, Content]]) -> dict[Ordered, list[T]]:
+        """The play-alls of the disc and their parts."""
+        found = {n: parts for n, c in content.items() if (parts := self._parts(c, content))}
+        return {n: parts for n, parts in found.items()
+                if not self.is_whole(content[n][0], parts)}
 
-    def _versions(self, content: dict[Ordered, Content], by_number: dict[Ordered, T]) -> list[T]:
-        """Pass 5: titles sharing DISJOINT of the shorter one's time are versions
-        of one thing, grouped around the longest; version() keeps one of each group."""
-        totals = {n: sum(c.values()) for n, c in content.items()}
-        groups: list[list[Ordered]] = []                  # longest first
-        for n in sorted(content, key=lambda n: (-totals[n], n)):
-            group = next((g for g in groups if shared(content[n], content[g[0]])
-                          >= DISJOINT * min(totals[n], totals[g[0]])), None)
+    @staticmethod
+    def _listed(content: dict[Ordered, tuple[T, Content]], play_alls: dict[Ordered, list[T]]
+                ) -> set[Ordered]:
+        """Clue 1: the main titles, as the play-alls list them. A play-all of the extras,
+        or of some clips of a film, does not: the disc has a longer title than it, or
+        one with more languages or subtitles than all its parts."""
+        known = play_alls.keys() | {p.number for parts in play_alls.values() for p in parts}
+        others = [t for n, (t, _) in content.items() if n not in known]
+        return {p.number for n, parts in play_alls.items() if not any(
+            o.duration > content[n][0].duration
+            or (o.duration >= EPISODE_RATIO * _usual_length(parts)
+                and all(_poorer(p, o) for p in parts)) for o in others)
+                for p in parts} - play_alls.keys()
+
+    def _versions(self, titles: list[tuple[T, Content]]) -> list[T]:
+        """One title of each thing: those with half of the shorter one's time in common
+        are cuts of it, and so are those of the same length that share a fifth (a film
+        with its scenes in each language) or are as long as a film."""
+        def one_thing(a: tuple[T, Content], b: tuple[T, Content]) -> bool:
+            apart = abs(a[0].duration - b[0].duration)
+            return self._overlap(a, b) or (a[0].duration >= FILM_LENGTH and apart <= 1) \
+                or (apart <= 2 and shared(a[1], b[1]) >= 0.2 * a[0].duration)
+
+        groups: list[list[tuple[T, Content]]] = []        # longest first
+        for t in sorted(titles, key=lambda t: (-t[0].duration, t[0].number)):
+            group = next((g for g in groups if one_thing(t, g[0])), None)
             if group is None:
-                groups.append([n])
+                groups.append([t])
             else:
-                group.append(n)
+                group.append(t)
         kept: list[T] = []
         for group in groups:
-            chosen = self.version([by_number[n] for n in group])
+            chosen = self.version([t for t, _ in group])
             kept.append(chosen)
-            for n in group:
-                if n != chosen.number:
-                    log.debug("%s: version of %s", self.name(by_number[n]), self.name(chosen))
+            for t, _ in group:
+                if t.number != chosen.number:
+                    log.debug("%s: version of %s", self.name(t), self.name(chosen))
         return kept
+
+    @staticmethod
+    def _episodes(sure: list[T], rest: list[T]) -> list[T]:
+        """The episodes, or the movie alone: the titles a play-all lists (`sure`), and
+        those of the `rest` like them."""
+        def richness(t: T) -> tuple[int, int, float]:
+            return len(t.audio_languages), t.subtitle_count, t.duration
+
+        longest = max(t.duration for t in sure or rest)
+        richest = max(sure or [t for t in rest if t.duration >= 0.4 * longest], key=richness)
+        main = [t for t in rest if not _poorer(t, richest)]
+        usual = _usual_length(sure or main)
+        # clue 3. A play-all leaves out few episodes: only what is as long as its parts
+        least, most = (usual / PAIR_RATIO, 2.2 * usual) if sure else \
+            (EPISODE_RATIO * usual, longest)
+        episodes = sure + [t for t in main if least <= t.duration <= most]
+        if not sure and len(episodes) == 2:
+            short, long = sorted(episodes, key=lambda t: t.duration)
+            if long.duration > PAIR_RATIO * short.duration:
+                episodes = [long]                         # a movie and a long bonus
+        # episodes that were not dubbed or subtitled like the others, unless they are
+        # about as many: a second set of the same episodes (Rick and Morty, #137)
+        usual = _usual_length(episodes)
+        undubbed = [t for t in rest if t not in main
+                    and abs(t.duration - usual) <= SAME_LENGTH * usual]
+        low, high = SECOND_SET
+        if not low * len(episodes) <= len(undubbed) <= high * len(episodes):
+            episodes += undubbed
+        return episodes
+
+    @staticmethod
+    def _in_order(episodes: list[T], parsed: Sequence[T]) -> list[T]:
+        """The episodes in title order, unless a play-all has them in another: then in
+        its order, and after them those it leaves out. An episode is known by its
+        longest segment: the others may be a card or an intro that all have. Where a
+        title plays an episode twice, the disc has the fake titles of a copy
+        protection, and those play the episodes in a scrambled order too."""
+        by_key = {max(t.segments, key=lambda s: s.duration).key: t for t in episodes}
+        in_order = sorted(episodes, key=lambda t: t.number)
+        best: list[T] = []
+        for t in parsed:
+            played = [by_key[s.key] for s in t.segments if s.key in by_key]
+            if len({p.number for p in played}) != len(played):
+                return in_order
+            if len(played) > max(1, len(best)):
+                best = played
+        listed = [t.number for t in best]
+        if listed == sorted(listed):
+            return in_order
+        return best + [t for t in in_order if t.number not in listed]

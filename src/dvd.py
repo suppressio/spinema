@@ -347,6 +347,14 @@ class DvdTitle:
         return [title_choice.Segment((self.vts, c.first, c.last), c.duration)
                 for c in self.cells]
 
+    @property
+    def audio_languages(self) -> frozenset[str]:
+        return frozenset(a.lang for a in self.audio if a.lang)
+
+    @property
+    def subtitle_count(self) -> int:
+        return len(self.subs)
+
 
 def titles(vmg: bytes) -> list[tuple[int, int, int]]:
     """(title number, VTS, title number inside the VTS) of every title."""
@@ -430,14 +438,14 @@ class DvdTitleChoice(title_choice.TitleChoice[DvdTitle]):
         return f"title {title.number}"
 
 
-def choose_titles(parsed: list[DvdTitle]) -> list[DvdTitle]:
+def choose_titles(parsed: list[DvdTitle]) -> title_choice.Choice[DvdTitle]:
     """The titles of the disc worth offering (DvdTitleChoice)."""
     return DvdTitleChoice().choose(parsed)
 
 
 def main_titles(dvd: IfoReader) -> list[DvdTitle]:
-    """The titles of the disc worth offering (see choose_titles)."""
-    return choose_titles(all_titles(dvd))
+    """The movie of the disc, or its episodes (see choose_titles)."""
+    return choose_titles(all_titles(dvd)).titles
 
 
 def all_titles(dvd: IfoReader) -> list[DvdTitle]:
