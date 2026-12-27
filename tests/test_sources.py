@@ -643,7 +643,7 @@ def test_playlist_titles_are_the_bluray_candidates(
         ("00080", 7300.0, [(("00200", 0, 45_000 * 7300), 7300.0)])]
     # they are candidate titles as they are: the shared function takes them (what it
     # picks from a disc is test_title_comparison.py's subject)
-    assert sources.PlaylistChoice().choose(candidates)
+    assert sources.PlaylistChoice(has_3d=True).choose(candidates)
 
     read_file = FakeBluray.read_file
 
@@ -655,6 +655,106 @@ def test_playlist_titles_are_the_bluray_candidates(
     kept = sources.playlist_titles(disc, "/x/Tron.iso")  # type: ignore[arg-type]
     assert [c.number for c in kept] == ["00070"]
     assert "/x/Tron.iso: playlist 00080 skipped: not an MPLS file" in caplog.text
+
+
+def _playlist(number: str, *items: tuple[str, float], langs: tuple[str, ...] = ("eng",),
+              three_d: bool = False) -> sources.PlaylistTitle:
+    """A playlist playing these (clip, minutes), each with these audio languages."""
+    audio = [AudioStream(pid=0x1100 + n, codec="ac3", lang=lang) for n, lang in enumerate(langs)]
+    played = [PlayItem(clip, 0, int(45_000 * 60 * minutes), f"d{clip}" if three_d else "", audio)
+              for clip, minutes in items]
+    return sources.PlaylistTitle(number, sum(it.duration for it in played), played)
+
+
+def _offer(*titles: sources.PlaylistTitle, has_3d: bool = False,
+           langs: list[str] | None = None) -> tuple[list[str], list[str]]:
+    episodes, extras = sources.PlaylistChoice(has_3d, langs).offer(titles)
+    return [t.playlist for t in episodes], [t.playlist for t in extras]
+
+
+@pytest.mark.parametrize(("langs", "expected"), [
+    (["ita"], ["00002", "00004"]),
+    (["jpn"], ["00001", "00003"]),
+    (["eng"], ["00001", "00003"]),              # both offer it: the first
+    (["jpn", "ita"], ["00001", "00003"]),       # one each: the first
+    (None, ["00002", "00004"]),                 # every language: the one with the most
+])
+def test_playlist_choice_region_variants_of_a_series(langs: list[str] | None,
+                                                     expected: list[str]) -> None:
+    """#280 on a series: each episode has two playlists with the same play items, each
+    listing its market's audio tracks: the one with the language asked for is kept."""
+    japan, europe = ("eng", "jpn"), ("eng", "ita", "fra")
+    assert _offer(_playlist("00001", ("a", 40), langs=japan),
+                  _playlist("00002", ("a", 40), langs=europe),
+                  _playlist("00003", ("b", 42), langs=japan),
+                  _playlist("00004", ("b", 42), langs=europe), langs=langs) == (expected, [])
+
+
+@pytest.mark.parametrize("two_d", [
+    [("a", 60), ("b", 40)],                     # the same content
+    [("a", 60), ("b", 40), ("bumper", 0.3)],    # 2D the longer one: a near-identical variant
+    [("a", 60), ("b", 40), ("scenes", 15)],     # and another version
+    [("a", 60)],                                # a part of the movie
+])
+def test_playlist_choice_keeps_the_3d_version(two_d: list[tuple[str, float]]) -> None:
+    """On a 3D disc the 2D version of a 3D title is left out, whichever is longer
+    or listed first."""
+    flat = _playlist("00001", *two_d)
+    deep = _playlist("00002", ("a", 60), ("b", 40), three_d=True)
+    assert _offer(flat, deep, has_3d=True) == (["00002"], [])
+
+
+def test_playlist_choice_3d_with_a_few_seconds_more_than_the_2d(
+        caplog: pytest.LogCaptureFixture) -> None:
+    """Review of #349: a 3D playlist that is the 2D one plus a short 3D-only clip is
+    not dropped as its near-identical variant."""
+    caplog.set_level(logging.DEBUG, logger="bd3d_fs")
+    flat = _playlist("00001", ("a", 100))
+    deep = _playlist("00002", ("glasses", 0.2), ("a", 100), three_d=True)
+    assert _offer(flat, deep, has_3d=True) == (["00002"], [])
+    assert caplog.messages == ["playlist 00001: 2D version of playlist 00002"]
+
+
+def test_playlist_choice_a_3d_excerpt_does_not_replace_the_2d_movie() -> None:
+    movie = _playlist("00001", ("a", 25), ("b", 75))
+    assert _offer(movie, _playlist("00002", ("a", 25), three_d=True), has_3d=True) == \
+        (["00001"], [])
+
+
+@pytest.mark.parametrize(("whole_3d", "expected"), [
+    (True, ["00070"]),                          # #67, Tron: Legacy 3D
+    (False, ["00083", "00082"]),                # a 2D play-all only gives the order (#189)
+])
+def test_playlist_choice_3d_play_all(whole_3d: bool, expected: list[str]) -> None:
+    """On a 3D disc a 3D play-all of every part is the movie."""
+    halves = [_playlist("00082", ("b", 60), three_d=True),
+              _playlist("00083", ("a", 65), three_d=True)]
+    whole = _playlist("00070", ("a", 65), ("b", 60), three_d=whole_3d)
+    assert _offer(whole, *halves, has_3d=True) == (expected, [])
+
+
+def test_playlist_choice_order_from_a_play_all_with_a_repeated_card() -> None:
+    """The play-all gives the order even if it repeats a card after each episode, which
+    makes it no candidate for the shared passes (a fake title)."""
+    assert _offer(_playlist("00001", ("b", 40)), _playlist("00002", ("a", 40)),
+                  _playlist("00009", ("a", 40), ("card", 0.1), ("b", 40), ("card", 0.1))) == \
+        (["00002", "00001"], [])
+
+
+def test_playlist_choice_extras_by_language() -> None:
+    """Rick and Morty (#137): the episodes dubbed, a second set in one language only is
+    the extras, with a title of their language just under 20 minutes; not a trailer,
+    nor a short piece of an episode."""
+    both = ("ita", "eng")
+    episodes = [_playlist(f"0000{n}", (f"e{n}", 22), langs=both) for n in (1, 2)]
+    animatics = [_playlist(f"0001{n}", (f"x{n}", 22)) for n in (1, 2)]
+    assert _offer(*episodes, *animatics, _playlist("00020", ("featurette", 19)),
+                  _playlist("00021", ("trailer", 3)),
+                  _playlist("00022", ("dubbed", 19), langs=both),
+                  _playlist("00023", ("x1", 22), ("x2", 22)),
+                  _playlist("00024", ("featurette", 19)),
+                  _playlist("00030", ("e2", 22), ("e1", 22), langs=both)) == \
+        (["00002", "00001"], ["00011", "00012", "00020"])
 
 
 def test_bluray_all_on_only_play_all_playlists(

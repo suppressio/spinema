@@ -9,8 +9,9 @@ Pure: no disc access, no I/O.
 
 TitleChoice is a template method (#181, #349): the passes are shared, and a
 disc type subclasses it to name its titles in the log and, where it needs to,
-to override the hooks (which version of one thing is kept, the order of the
-episodes) with what only it knows (Blu-ray: 3D, the play-all's order, #350).
+to override the hooks (which titles are candidates, which version of one thing
+is kept, what a series is offered as) with what only it knows (Blu-ray: 3D, the
+audio languages, the play-all's order, #350).
 """
 import logging
 from abc import ABC, abstractmethod
@@ -59,29 +60,36 @@ class Candidate[N: Ordered](Protocol):
 type Content = dict[Hashable, float]     # seconds of a title's content, by segment key
 
 
-def _shared(a: Content, b: Content) -> float:
+def shared(a: Content, b: Content) -> float:
     """Seconds of content the two titles have in common."""
     return sum(a[k] for k in a.keys() & b.keys())
 
 
 class TitleChoice[T: Candidate[Ordered]](ABC):
     """The choice of what to offer, shared by every disc type. A subclass says
-    how its titles are named in the log, and may override the hooks version()
-    and order(); their defaults are the disc-neutral choice."""
+    how its titles are named in the log, and may override the hooks candidates(),
+    version() and series(); their defaults are the disc-neutral choice."""
 
     @abstractmethod
     def name(self, title: T) -> str:
         """The title as the log names it: "title 3", "playlist 00800"."""
 
+    def candidates(self, parsed: Sequence[T]) -> Sequence[T]:
+        """Hook: the titles the passes look at, at least one; default: all. An
+        override logs those it leaves out."""
+        return parsed
+
     def version(self, group: list[T]) -> T:
-        """Hook: which of the versions (cuts) of one thing is offered. `group`
-        is longest first; must return one of its members. Default: the longest.
+        """Hook: which of the versions (cuts) of one thing, or of two titles with
+        the same content, is offered. `group` is longest first (the same content:
+        in the disc's order); must return one of its members. Default: the first.
         A shorter one may then fall under half of the longest title (short)."""
         return group[0]
 
-    def order(self, episodes: list[T]) -> list[T]:
-        """Hook: the episodes of a series in the order they are offered;
-        default: title order."""
+    def series(self, episodes: list[T], parsed: Sequence[T]) -> list[T]:  # noqa: ARG002 — for overrides
+        """Hook: what a series is offered as, given its episodes (two or more) and
+        every title of the disc, play-alls included; default: the episodes in
+        title order."""
         return sorted(episodes, key=lambda t: t.number)
 
     def _content(self, t: T) -> Content | None:
@@ -102,7 +110,8 @@ class TitleChoice[T: Candidate[Ordered]](ABC):
         their order or on the menus; passes in this order:
         1. short titles (extras) and titles replaying a segment (fake titles of copy
            protections: a real title plays each segment once) are left out;
-        2. titles with the same segments are one: the first;
+        2. titles with the same segments are one: version() picks it, by default
+           the first;
         3. a title playing all of another one plus at most VARIANT_EXTRA seconds is
            a variant of it (a clip added to each episode): left out (#349);
         4. a title with >= 80% of its time inside each of two or more others that
@@ -110,36 +119,44 @@ class TitleChoice[T: Candidate[Ordered]](ABC):
         5. titles sharing half of the shorter one's time are versions (cuts) of one
            thing: version() picks one, by default the longest;
         6. of the rest, those of similar length (>= half the longest) are the
-           episodes, in order(), if more than one; else the longest is the movie.
-        A disc where nothing passes gets its longest title. Each title left out
-        is logged at debug level with the reason."""
-        by_number = {t.number: t for t in parsed}
-        content = self._contents(parsed)
+           episodes, as series() orders them, if more than one; else the longest
+           is the movie.
+        Only the titles candidates() returns are looked at, by default all. A disc
+        where nothing passes gets its longest title. Each title left out is logged
+        at debug level with the reason."""
+        candidates = self.candidates(parsed)
+        by_number = {t.number: t for t in candidates}
+        content = self._contents(candidates)
         content = self._without_variants(content, by_number)
         content = self._without_play_alls(content, by_number)
         kept = self._versions(content, by_number)
         if not kept:
-            return [max(parsed, key=lambda t: t.duration)]
+            return [max(candidates, key=lambda t: t.duration)]
         longest = max(kept, key=lambda t: t.duration)
         episodes = [t for t in kept if t.duration >= EPISODE_RATIO * longest.duration]
         for t in kept:
             if t not in episodes:
                 log.debug("%s: short (under half of %s)", self.name(t), self.name(longest))
-        return self.order(episodes) if len(episodes) > 1 else [longest]
+        return self.series(episodes, parsed) if len(episodes) > 1 else [longest]
 
-    def _contents(self, parsed: Sequence[T]) -> dict[Ordered, Content]:
+    def _contents(self, candidates: Sequence[T]) -> dict[Ordered, Content]:
         """Passes 1 and 2: the candidates' content, extras, fake titles and
         duplicates left out."""
         content: dict[Ordered, Content] = {}
         seen: dict[frozenset[Hashable], T] = {}
-        for t in parsed:
+        for t in candidates:
             c = self._content(t)
             if c is None:
                 continue
             key = frozenset(c)
             if key in seen:
-                log.debug("%s: duplicate of %s", self.name(t), self.name(seen[key]))
-                continue
+                first = seen[key]
+                chosen = self.version([first, t])
+                left_out = t if chosen.number == first.number else first
+                log.debug("%s: duplicate of %s", self.name(left_out), self.name(chosen))
+                if left_out is t:
+                    continue
+                del content[first.number]
             seen[key] = t
             content[t.number] = c
         return content
@@ -171,9 +188,9 @@ class TitleChoice[T: Candidate[Ordered]](ABC):
 
         def play_all(n: Ordered) -> bool:
             inside = [m for m in content
-                      if m != n and _shared(content[m], content[n]) >= CONTAINED * totals[m]]
+                      if m != n and shared(content[m], content[n]) >= CONTAINED * totals[m]]
             return sum(1 for m in inside if all(
-                _shared(content[m], content[o]) < DISJOINT * min(totals[m], totals[o])
+                shared(content[m], content[o]) < DISJOINT * min(totals[m], totals[o])
                 for o in inside if o != m)) >= 2
 
         found = [n for n in content if play_all(n)]
@@ -187,7 +204,7 @@ class TitleChoice[T: Candidate[Ordered]](ABC):
         totals = {n: sum(c.values()) for n, c in content.items()}
         groups: list[list[Ordered]] = []                  # longest first
         for n in sorted(content, key=lambda n: (-totals[n], n)):
-            group = next((g for g in groups if _shared(content[n], content[g[0]])
+            group = next((g for g in groups if shared(content[n], content[g[0]])
                           >= DISJOINT * min(totals[n], totals[g[0]])), None)
             if group is None:
                 groups.append([n])
