@@ -668,8 +668,8 @@ def _playlist(number: str, *items: tuple[str, float], langs: tuple[str, ...] = (
 
 def _offer(*titles: sources.PlaylistTitle, has_3d: bool = False,
            langs: list[str] | None = None) -> tuple[list[str], list[str]]:
-    episodes, extras = sources.PlaylistChoice(has_3d, langs).offer(titles)
-    return [t.playlist for t in episodes], [t.playlist for t in extras]
+    choice = sources.PlaylistChoice(has_3d, langs).choose(titles)
+    return [t.playlist for t in choice.titles], [t.playlist for t in choice.extras]
 
 
 @pytest.mark.parametrize(("langs", "expected"), [
@@ -734,8 +734,7 @@ def test_playlist_choice_3d_play_all(whole_3d: bool, expected: list[str]) -> Non
 
 
 def test_playlist_choice_order_from_a_play_all_with_a_repeated_card() -> None:
-    """The play-all gives the order even if it repeats a card after each episode, which
-    makes it no candidate for the shared passes (a fake title)."""
+    """The play-all gives the order even if it repeats a card after each episode."""
     assert _offer(_playlist("00001", ("b", 40)), _playlist("00002", ("a", 40)),
                   _playlist("00009", ("a", 40), ("card", 0.1), ("b", 40), ("card", 0.1))) == \
         (["00002", "00001"], [])
@@ -743,18 +742,18 @@ def test_playlist_choice_order_from_a_play_all_with_a_repeated_card() -> None:
 
 def test_playlist_choice_extras_by_language() -> None:
     """Rick and Morty (#137): the episodes dubbed, a second set in one language only is
-    the extras, with a title of their language just under 20 minutes; not a trailer,
-    nor a short piece of an episode."""
+    the extras, with the titles of another length; not a trailer, nor their play-all.
+    The episodes in the order of theirs."""
     both = ("ita", "eng")
     episodes = [_playlist(f"0000{n}", (f"e{n}", 22), langs=both) for n in (1, 2)]
     animatics = [_playlist(f"0001{n}", (f"x{n}", 22)) for n in (1, 2)]
     assert _offer(*episodes, *animatics, _playlist("00020", ("featurette", 19)),
                   _playlist("00021", ("trailer", 3)),
-                  _playlist("00022", ("dubbed", 19), langs=both),
+                  _playlist("00022", ("dubbed", 13), langs=both),
                   _playlist("00023", ("x1", 22), ("x2", 22)),
                   _playlist("00024", ("featurette", 19)),
                   _playlist("00030", ("e2", 22), ("e1", 22), langs=both)) == \
-        (["00002", "00001"], ["00011", "00012", "00020"])
+        (["00002", "00001"], ["00011", "00012", "00020", "00022"])
 
 
 def test_bluray_all_on_only_play_all_playlists(
@@ -2660,6 +2659,47 @@ def _dvd_roles(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, roles: dict[str,
 def test_dvd_lookup_off_asks_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     found = _dvd_roles(monkeypatch, tmp_path, None)
     assert [s.name for s in found] == ["S01E01 - Alias", "S01E02 - Alias", "S01E03 - Alias"]
+
+
+def test_dvd_extras_of_a_series(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#353: as on Blu-ray, the other titles of a series' disc go to Extra/, numbered
+    apart; here VTS 3, 12 minutes long."""
+    ifo = LabeledSeriesDvd.ifo
+
+    def with_a_bonus(self: LabeledSeriesDvd, vts: int) -> bytes:
+        return vts_ifo([DvdCell(720.0, 20_000, 29_999)], [DvdAudioAttr(0, "en")], []) \
+            if vts == 3 else ifo(self, vts)
+
+    monkeypatch.setattr(LabeledSeriesDvd, "ifo", with_a_bonus)
+    found = _dvd_roles(monkeypatch, tmp_path, None)
+    assert [(s.name, s.subfolder) for s in found] == [
+        ("S01E01 - Alias", ""), ("S01E02 - Alias", ""), ("Alias - Extra 1", "Extra")]
+
+
+def test_dvd_and_bluray_choose_alike() -> None:
+    """#353: the same titles, the same choice, whatever the disc."""
+    clips = [("a", 45, ("eng", "ita")), ("b", 44, ("eng", "ita")), ("c", 19, ("eng", "ita")),
+             ("d", 40, ("eng",)), ("e", 12, ("eng",))]
+    whole = ("b", "a", "c")
+    minutes = {clip: m for clip, m, _ in clips}
+    playlists = [_playlist(f"{n:05}", (clip, m), langs=langs)
+                 for n, (clip, m, langs) in enumerate(clips, 1)]
+    playlists.append(_playlist("00006", *((c, minutes[c]) for c in whole), langs=("eng", "ita")))
+
+    def cell(clip: str) -> dvd.Cell:
+        first = ord(clip) * 1000
+        return dvd.Cell(0.0, minutes[clip] * 60.0, first, first + 999, 1, ord(clip))
+
+    dvds = [dvd.DvdTitle(n, 1, m * 60.0, [cell(clip)],
+                         [dvd.DvdAudio(0x80 + i, "ac3", lang, commentary=False)
+                          for i, lang in enumerate(langs)])
+            for n, (clip, m, langs) in enumerate(clips, 1)]
+    dvds.append(dvd.DvdTitle(6, 1, sum(minutes[c] for c in whole) * 60.0,
+                             [cell(c) for c in whole], dvds[0].audio))
+    on_dvd = dvd.choose_titles(dvds)
+    assert ([t.number for t in on_dvd.titles], [t.number for t in on_dvd.extras]) == \
+        ([2, 1, 3], [4, 5])
+    assert _offer(*playlists) == (["00002", "00001", "00003"], ["00004", "00005"])
 
 
 def test_dvd_lookup_roles(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

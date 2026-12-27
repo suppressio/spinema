@@ -816,9 +816,13 @@ class PlaylistTitle:
         return {s.key: s.duration for s in self.segments}
 
     @property
-    def langs(self) -> frozenset[str]:
+    def audio_languages(self) -> frozenset[str]:
         """Of every play item: an intro clip may carry other audio than the episode."""
         return frozenset(a.lang for it in self.items for a in it.audio)
+
+    @property
+    def subtitle_count(self) -> int:
+        return max((len(it.subs) for it in self.items), default=0)
 
 
 def _offered(items: list[PlayItem], audio_langs: list[str] | None) -> int:
@@ -830,8 +834,8 @@ def _offered(items: list[PlayItem], audio_langs: list[str] | None) -> int:
 
 class PlaylistChoice(title_choice.TitleChoice[PlaylistTitle]):
     """The shared choice on a Blu-ray's playlists, with what only a Blu-ray has: 3D,
-    the audio languages, a play-all that gives the episodes' order (#350). offer() is
-    the whole of it, extras apart. all_on() switches to it in #306."""
+    and the region variants that differ in audio languages (#350). all_on() switches
+    to it in #306."""
 
     def __init__(self, has_3d: bool, audio_langs: list[str] | None = None) -> None:
         self.has_3d = has_3d
@@ -868,47 +872,10 @@ class PlaylistChoice(title_choice.TitleChoice[PlaylistTitle]):
         return max(same, key=lambda t: _offered(t.items, self.audio_langs))
 
     @override
-    def series(self, episodes: list[PlaylistTitle], parsed: Sequence[PlaylistTitle]
-               ) -> list[PlaylistTitle]:
-        """The episodes in the order of the play-all, if there is one, then the extras.
-        On a 3D disc a 3D play-all as long as all of them is a movie split in parts
-        (Tron: Legacy 3D), not a series: that movie (#67)."""
-        main, extras = _split_extras(super().series(episodes, parsed), lambda t: t.langs)
-        in_order = [(t, order) for t in parsed if (order := self._play_all_order(t, main))]
-        whole = EPISODES_WHOLE * sum(t.duration for t in main)
-        for t, _ in in_order:
-            if self.has_3d and _is_3d(t.items) and t.duration >= whole:
-                return [t]
-        return (in_order[0][1] if in_order else main) + extras
-
-    @staticmethod
-    def _play_all_order(title: PlaylistTitle, episodes: list[PlaylistTitle]
-                        ) -> list[PlaylistTitle] | None:
-        """The episodes in the order `title` plays them, or None if it does not play
-        each exactly once. An episode is known by its longest play item: the others may
-        be a card or an intro that every episode has."""
-        by_key = {max(t.segments, key=lambda s: s.duration).key: t for t in episodes}
-        played = [by_key[s.key] for s in title.segments if s.key in by_key]
-        once = len(played) == len(episodes) == len({t.playlist for t in played})
-        return played if once else None
-
-    def offer(self, parsed: Sequence[PlaylistTitle]
-              ) -> tuple[list[PlaylistTitle], list[PlaylistTitle]]:
-        """What to offer from the disc: the movie or the episodes, and the extras of a
-        series, told apart by their languages (_split_extras). Where there are extras,
-        a title in their languages too short for choose() but at least half as long as
-        the longest episode is one of them (Rick and Morty's featurette, 19 minutes)."""
-        episodes, extras = _split_extras(self.choose(parsed), lambda t: t.langs)
-        if not extras:
-            return episodes, []
-        least = title_choice.EPISODE_RATIO * max(t.duration for t in episodes)
-        extra_langs = {t.langs for t in extras}
-        for t in parsed:
-            if least <= t.duration < title_choice.EPISODE_MIN and t.langs in extra_langs \
-                    and all(title_choice.shared(t.content, o.content) < title_choice.DISJOINT
-                            * min(t.duration, o.duration) for o in episodes + extras):
-                extras.append(t)
-        return episodes, sorted(extras, key=lambda t: t.playlist)
+    def is_whole(self, title: PlaylistTitle, parts: list[PlaylistTitle]) -> bool:
+        """On a 3D disc a 3D playlist that plays 3D parts is a movie split in parts
+        (Tron: Legacy 3D, #67), not the play-all of a series."""
+        return self.has_3d and _is_3d(title.items) and all(_is_3d(t.items) for t in parts)
 
 
 def playlist_titles(disc: bluray.Disc, path: str) -> list[PlaylistTitle]:
@@ -1332,11 +1299,12 @@ class DvdSource(DiscSource):
                       for i, t in enumerate(choice.extras, 1)]
             _apply_uniform_lang_label(found)
             return movie + found
-        if len(chosen) == 1:
-            return [cls(path, audio_langs, chosen[0])]
-        found = [cls(path, audio_langs, t, episode,
+        if len(chosen.titles) == 1:
+            return [cls(path, audio_langs, chosen.titles[0])]
+        found = [cls(path, audio_langs, t, n, extra=extra, css_check=not extra and n == 1,
                      online_title=roles[key(t)].title if key(t) in roles else None)
-                 for episode, t in enumerate(chosen, 1)]
+                 for group, extra in ((chosen.titles, False), (chosen.extras, True))
+                 for n, t in enumerate(group, 1)]
         _apply_uniform_lang_label(found)
         return found
 

@@ -125,8 +125,8 @@ def report(path: Path, data: dict[str, Any], listed: int, candidates: list[Playl
     name = data["name"] or "(no disc name)"
     lines = [(f"=== {path.stem}: {name} / label {data['volume_id']}, {kinds}: "
               f"{count(listed, 'playlist')} that libbluray lists, {len(candidates)} readable, "
-              f"{sum(c.duration >= title_choice.EPISODE_MIN for c in candidates)} of "
-              f"{title_choice.EPISODE_MIN // 60} minutes or more")]
+              f"{sum(c.duration >= title_choice.LEAST for c in candidates)} of "
+              f"{title_choice.LEAST // 60} minutes or more")]
     lines += picks(found, chosen)
     same = [s.playlist for s in found if isinstance(s, BlurayDiscSource)] == \
         [c.number for c in chosen]
@@ -153,7 +153,8 @@ def both_choices(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, recorded: Reco
         candidates = sources.playlist_titles(disc, str(tmp_path))
     finally:
         disc.close()
-    return found, candidates, *sources.PlaylistChoice(info.has_3d).offer(candidates)
+    choice = sources.PlaylistChoice(info.has_3d).choose(candidates)
+    return found, candidates, choice.titles, choice.extras
 
 
 @pytest.mark.parametrize("path", recorded_blurays(), ids=lambda p: p.stem)

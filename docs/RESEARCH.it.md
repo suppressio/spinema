@@ -921,3 +921,47 @@ Cosa fa il codice: `readdir` restituisce `(nome, attributi, 0)` per ogni voce, `
 - **Apple Silicon:** il percorso ARM (NEON), la sua velocità e il suo output non sono stati eseguiti: nessun hardware Apple. Sono [#308](https://github.com/suppressio/spinema/issues/308), su un Mac reale. Lì la decodifica MVC deve restare sopra circa 1,5× il tempo reale.
 - **Velocità:** una velocità misurata sotto KVM su una CPU emulata non è un dato da Mac, quindi non se ne riporta nessuna.
 - L'installer che eseguirà questa compilazione, `install-macos.sh`, è [#101](https://github.com/suppressio/spinema/issues/101).
+
+---
+
+## Scelta dei titoli: gli indizi, misurati
+
+> Misurato il 27/12/2026 per #353, sui dati pubblicati da TheDiscDB ([TheDiscDb/data](https://github.com/TheDiscDb/data), MIT). Descrive `src/title_choice.py`.
+
+### In breve
+
+Niente su un DVD o un Blu-ray dice se un titolo è il film, un episodio o un bonus. A distinguerli meglio non è la durata, ma cosa riproducono i titoli e quali tracce hanno. La stessa regola vale per entrambi i tipi di disco.
+
+### I dati
+
+TheDiscDB contiene, per ogni disco, tutti i titoli con durata, clip, lingue audio e sottotitoli, e il ruolo assegnato da persone (film, episodio, extra...). I dischi diversi valutabili sono 7.360: 5.602 Blu-ray (4K compresi) e 1.758 DVD. La regola è stata scritta su metà dei dischi, divisi per film o serie, poi corretta su un quarto; l'ultimo quarto è stato tenuto da parte per la verifica qui sotto, e nulla è stato cambiato in base a esso. TheDiscDB qui è solo il metro di misura: la regola legge soltanto il disco.
+
+### Gli indizi, dal più forte
+
+1. **Un play-all elenca gli episodi.** Quando riproduce due o più titoli del disco, tutte le sue parti sono episodi in 216 Blu-ray su 220 e in 147 DVD su 154 di una serie, qualunque sia la loro durata. Ne ha uno un disco di serie su cinque in Blu-ray, due su cinque in DVD. Senza questo indizio i dischi di serie giusti passano dall'89% al 68% in Blu-ray e dall'88% al 44% in DVD: il play-all stesso viene preso per il film.
+2. **Un bonus ha meno tracce.** Su 164 bonus lunghi almeno metà del film in Blu-ray che accompagnano, 138 hanno meno sottotitoli del film. Senza questo indizio i film in Blu-ray giusti passano dal 96% all'89% e le serie dall'89% all'84%.
+3. **La durata viene per ultima.** La durata tipica è quella del titolo a metà del tempo totale del disco: il film in mezzo ai suoi bonus, un episodio in mezzo agli altri. Le soglie esatte contano poco: ognuna è stata spostata nei due sensi, da un quarto alla metà o più, e il risultato è cambiato di meno di tre punti. Per essere considerato un titolo deve durare 10 minuti, non più 20: il 4% degli episodi dura da 10 a 15 minuti.
+
+### Risultato sul quarto tenuto da parte
+
+Un disco è giusto quando vengono offerti tutti gli episodi e nient'altro è preso per un episodio, oppure quando il film è offerto da solo.
+
+| Dischi | Prima | Ora |
+|---|---|---|
+| Serie in Blu-ray (674) | 66,9% | 83,7% |
+| Serie in DVD (412) | 88,6% | 91,3% |
+| Film in Blu-ray (735) | 93,5% | 95,2% |
+| Film in DVD (144) | 81,9% | 91,7% |
+
+Episodi persi: da 791 a 185 su 3.742 in Blu-ray, da 107 a 60 su 1.850 in DVD.
+
+### Cosa sbaglia ancora
+
+- Un bonus lungo come un episodio e con le stesse tracce, o una seconda versione di un episodio (estesa, televisiva, con commento): nessuno di questi indizi li distingue.
+- Un disco con un solo episodio e bonus lunghi: in DVD è giusto un po' meno spesso di prima (23 dischi su 28, erano 25).
+- I titoli finti con ogni clip una volta sola, in un altro ordine.
+
+### Lacune
+
+- I dati non hanno i tempi di inizio e fine delle clip, né i settori di un DVD: un play-all su DVD è stato riconosciuto dalla durata, uguale o vicina alla somma dei suoi episodi. Il programma legge le celle vere.
+- "Prima" in Blu-ray è una copia delle regole di `all_on()` applicata agli stessi dati, non il programma sui dischi reali. I dischi 3D sono stati valutati senza le regole per il 3D.

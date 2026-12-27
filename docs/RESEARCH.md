@@ -921,3 +921,47 @@ What the code does: `readdir` returns `(name, attributes, 0)` for every entry, `
 - **Apple Silicon:** the ARM code path (NEON), its speed and its output were not run: no Apple hardware. They are [#308](https://github.com/suppressio/spinema/issues/308), on a real Mac. MVC decoding must stay above about 1.5× real time there.
 - **Speed:** a speed measured under KVM on an emulated CPU is not a Mac figure, so none is reported.
 - The installer that will run this build, `install-macos.sh`, is [#101](https://github.com/suppressio/spinema/issues/101).
+
+---
+
+## Title selection: the clues, measured
+
+> Measured on 2026-12-27 for #353, on the data TheDiscDB publishes ([TheDiscDb/data](https://github.com/TheDiscDb/data), MIT). It describes `src/title_choice.py`.
+
+### Takeaway
+
+Nothing on a DVD or a Blu-ray says whether a title is the movie, an episode or a bonus. What tells them apart best is not the length, but what the titles play and which tracks they have. The same rule works on both kinds of disc.
+
+### The data
+
+TheDiscDB holds, for each disc, every title with its duration, clips, audio languages and subtitles, and the role people gave it (movie, episode, extra...). 7,360 different discs could be judged: 5,602 Blu-rays (4K included) and 1,758 DVDs. The rule was written on half of them, by film or show, then corrected on a quarter; the last quarter was kept for the check below, and nothing was changed because of it. TheDiscDB is only the yardstick here: the rule reads the disc alone.
+
+### The clues, strongest first
+
+1. **A play-all lists the episodes.** Where one plays two or more titles of the disc, all its parts are episodes on 216 of 220 Blu-rays and 147 of 154 DVDs of a series, whatever their length. One series disc in five has one on Blu-ray, two in five on DVD. Without this clue the series discs that are right go from 89% to 68% on Blu-ray and from 88% to 44% on DVD: the play-all itself passes for the movie.
+2. **A bonus has fewer tracks.** Of 164 bonuses at least half as long as the Blu-ray movie next to them, 138 have fewer subtitles than it. Without this clue the Blu-ray movies that are right go from 96% to 89%, and the series from 89% to 84%.
+3. **The length comes last.** The usual length is that of the title in the middle of the disc's running time: the movie among its bonuses, an episode among the others. The exact thresholds matter little: each one was moved both ways, by a quarter to a half or more, and the result changed by less than three points. A title needs 10 minutes to be looked at, not 20 as before: 4% of the episodes last 10 to 15.
+
+### Result on the quarter kept aside
+
+A disc is right when every episode is offered and nothing else is taken for one, or when the movie is offered alone.
+
+| Discs | Before | Now |
+|---|---|---|
+| Blu-ray series (674) | 66.9% | 83.7% |
+| DVD series (412) | 88.6% | 91.3% |
+| Blu-ray movies (735) | 93.5% | 95.2% |
+| DVD movies (144) | 81.9% | 91.7% |
+
+Episodes lost: from 791 to 185 of 3,742 on Blu-ray, from 107 to 60 of 1,850 on DVD.
+
+### What still fails
+
+- A bonus as long as an episode with the same tracks, or a second version of an episode (extended, broadcast, with commentary): none of these clues tells it apart.
+- A disc with a single episode and long bonuses: on DVD it is right a little less often than before (23 of 28 discs, it was 25).
+- Fake titles with every clip once, in another order.
+
+### Gaps
+
+- The data gives no in and out times for the clips, and no sectors for a DVD: a play-all on DVD was recognised by its length, equal or close to the sum of its episodes. The program reads the real cells.
+- "Before" on Blu-ray is a copy of the rules of `all_on()` run on the same data, not the program on the real discs. 3D discs were judged without the 3D rules.
