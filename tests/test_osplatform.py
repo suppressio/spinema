@@ -4,13 +4,15 @@ interface. The Windows branches are exercised here regardless of the host OS,
 by flipping the WINDOWS flag and replacing kernel32 with a fake, the same
 trick used below for fcntl on Linux."""
 import ctypes
+import errno
 import os
 import struct
 import subprocess
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, BinaryIO, cast
 from unittest.mock import Mock
 
 import pytest
@@ -1109,3 +1111,83 @@ def test_drive_names_on_macos_read_io_kit_and_survive_its_failure(
         _PATH_A: "QEMU QEMU CD-ROM", "/dev/disk4": "/dev/disk4"}
     monkeypatch.setattr(osplatform, "_io_kit_drive_products", Mock(side_effect=OSError("no IOKit")))
     assert osplatform.drive_names([_PATH_A]) == {_PATH_A: _PATH_A}
+
+
+# ---- a pipeline stage's stdout: BrokenPipeError on every OS (#356) -------------------
+
+SRC = Path(osplatform.__file__).resolve().parent
+
+
+def test_stage_output_is_stdout_buffer_where_writes_are_epipe_already(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """POSIX: a write to a pipe with no reader is EPIPE already, so a stage's
+    output is sys.stdout.buffer as it is (#356)."""
+    monkeypatch.setattr(osplatform, "WINDOWS", False)
+    assert osplatform.stage_output() is sys.stdout.buffer
+
+
+def test_stage_output_on_windows_delivers_every_byte_until_the_reader_exits() -> None:
+    """A real child with WINDOWS=True, writing more than one buffer through
+    stage_output(), flushing and pointing fd 1 at /dev/null as the readers do at
+    exit: every byte must reach the parent (#356)."""
+    code = (
+        "import os, sys\n"
+        f"sys.path.insert(0, {str(SRC)!r})\n"
+        "import osplatform\n"
+        "osplatform.WINDOWS = True\n"
+        "out = osplatform.stage_output()\n"
+        "out.write(b'x' * 100000)\n"         # more than one buffer, more than one pipeful
+        "out.write(b'y' * 100000)\n"
+        "out.flush()\n"
+        "os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())\n"
+    )
+    read_fd, write_fd = os.pipe()
+    child = subprocess.Popen([sys.executable, "-c", code], stdout=write_fd)
+    os.close(write_fd)
+    received = b""
+    while chunk := os.read(read_fd, 65536):
+        received += chunk
+    os.close(read_fd)
+    assert child.wait(10) == 0
+    assert received == b"x" * 100000 + b"y" * 100000
+
+
+def test_stage_output_on_windows_turns_einval_into_broken_pipe() -> None:
+    """The C runtime on Windows maps the pipe's ERROR_NO_DATA to EINVAL, not EPIPE:
+    the stage's writer turns that errno into BrokenPipeError on write, writelines and
+    flush, and lets any other OSError through unchanged (#356)."""
+
+    class Einval:
+        def write(self, b: bytes) -> int:
+            raise OSError(errno.EINVAL, "Invalid argument")
+
+        def writelines(self, lines: Iterable[bytes]) -> None:
+            raise OSError(errno.EINVAL, "Invalid argument")
+
+        def flush(self) -> None:
+            raise OSError(errno.EINVAL, "Invalid argument")
+
+    out = osplatform._StageOutput(cast(BinaryIO, Einval()))
+    with pytest.raises(BrokenPipeError):
+        out.write(b"x")
+    with pytest.raises(BrokenPipeError):
+        out.writelines([b"x"])
+    with pytest.raises(BrokenPipeError):
+        out.flush()
+
+    class Eacces:
+        def write(self, b: bytes) -> int:
+            raise OSError(errno.EACCES, "Permission denied")
+
+        def writelines(self, lines: Iterable[bytes]) -> None:
+            raise OSError(errno.EACCES, "Permission denied")
+
+        def flush(self) -> None:
+            raise OSError(errno.EACCES, "Permission denied")
+
+    out = osplatform._StageOutput(cast(BinaryIO, Eacces()))
+    with pytest.raises(OSError, match="Permission denied") as exc:
+        out.write(b"x")
+    assert exc.value.errno == errno.EACCES and not isinstance(exc.value, BrokenPipeError)
+    with pytest.raises(OSError, match="Permission denied"):
+        out.flush()

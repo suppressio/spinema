@@ -21,6 +21,7 @@ import subprocess
 import sys
 
 from dvd import SECTOR, Dvd, parse_title, read_nav, seek, titles
+from osplatform import stage_output
 
 Buffer = bytes | bytearray
 
@@ -162,7 +163,7 @@ def main() -> None:
     audio: list[str] = args.audio
     sub = int(args.sub, 0) if args.sub else None
 
-    out = sys.stdout.buffer
+    out = stage_output()
     with Dvd(args.dvd) as dvd:
         _, vts, ttn = next(t for t in titles(dvd.ifo(0)) if t[0] == number)
         title = parse_title(dvd.ifo(vts), number, vts, ttn)

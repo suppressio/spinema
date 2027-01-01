@@ -31,6 +31,7 @@ from typing import BinaryIO, NoReturn
 
 from bdmv import PlayItem, m2ts_seek, open_ssif, parse_clpi, parse_mpls, ssif_seek
 from bluray import Disc, ReadError
+from osplatform import stage_output
 from ssif_demux import BASE_PID, SOURCE_PACKET, SsifDemuxer, timestamp
 
 PAT_PID, PMT_PID = 0x0000, 0x0100
@@ -390,7 +391,7 @@ def _give_up(error: ReadError, clip: str, into_title: float) -> NoReturn:
 
 def run_2d(disc: Disc, items: list[PlayItem], starts: list[float], first: int, start: float,
            audio_pids: set[int]) -> None:
-    out = sys.stdout.buffer
+    out = stage_output()
     clip = parse_clpi(disc.read_file(f"BDMV/CLIPINF/{items[first].clip}.clpi"))
     sp = m2ts_seek(items[first], clip, start - starts[first])
     remux = Remux2D(out, audio_pids, sp.pts90)
@@ -427,7 +428,7 @@ def run_2d(disc: Disc, items: list[PlayItem], starts: list[float], first: int, s
 
 def run_3d(disc: Disc, items: list[PlayItem], starts: list[float], first: int, start: float,
            audio_pids: set[int], audio_port: int | None) -> None:
-    video = VideoWriter(sys.stdout.buffer)
+    video = VideoWriter(stage_output())
     tap = None
     try:
         for i in range(first, len(items)):

@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 import types
+from pathlib import Path
 from typing import Any, Self, cast, override
 from unittest.mock import Mock
 
@@ -25,6 +26,7 @@ from disc_reader import (
     shift_timestamps,
 )
 from fakes import FakeBluray
+from procchain import ProcessChain
 from ssif_demux import BASE_PID, timestamp
 
 AUDIO, OTHER_AUDIO, PGS = 0x1100, 0x1101, 0x1200
@@ -462,3 +464,89 @@ def test_a_read_error_before_any_frame_names_the_keyframe(
     the title the spot is."""
     assert read_a_title(monkeypatch, "2d", fail_at={0}) == 1
     assert "at offset 0 (clip 00200, 00:00:00 into the title)" in capfd.readouterr().err
+
+
+# --- stop() on the real reader process: the disc gets closed, on every OS (#356) --------
+
+READER_CHILD = """
+import os, runpy, sys, types
+sys.path.insert(0, {src!r})
+sys.path.insert(0, {tests!r})
+import bluray
+from builders import source_packets
+from test_disc_reader import StreamDisc, StreamFile, disc_stream
+from test_ssif_demux import stream as ssif_stream
+
+BIG = 192 * 5000     # one read_unit is bigger than any pipe: the reader blocks in write
+
+class EndlessFile(StreamFile):
+    def __init__(self, data, path, marker):
+        super().__init__(data, path)
+        self.marker, self.marked = marker, False
+
+    def read_unit(self):
+        if self.pos >= len(self.data):
+            self.pos = 0                                   # an endless disc
+        unit = self.data[self.pos:self.pos + BIG]
+        self.pos += len(unit)
+        if not self.marked:
+            self.marked = True
+            open(self.marker, "w").write("streaming")     # first unit read: it streams
+        return unit
+
+class EndlessDisc(StreamDisc):
+    def __init__(self, data, stream_marker, close_marker):
+        super().__init__(data)
+        self.stream_marker, self.close_marker = stream_marker, close_marker
+
+    def open(self, path):
+        return self.files.setdefault(path, EndlessFile(self.data, path, self.stream_marker))
+
+    def close(self):
+        super().close()
+        open(self.close_marker, "w").write("closed")
+
+if os.environ["MODE"] == "3d":
+    # frame 0 has PTS 0, the entry point the reader starts from
+    data, playlist, start = ssif_stream(240, start_dts=-3000), "00070", "0"
+else:
+    # the keyframe at 10.01s has PTS 900096, as disc_stream(900096)'s first frame
+    data, playlist, start = source_packets(disc_stream(900_096)) * 200, "00080", "10.01"
+disc = EndlessDisc(data, os.environ["STREAM_MARKER"], os.environ["CLOSE_MARKER"])
+fake = types.ModuleType("bluray")
+fake.ReadError = bluray.ReadError
+fake.Disc = lambda path: disc
+sys.modules["bluray"] = fake
+sys.argv = ["disc_reader.py", "/dev/sr0", "--playlist", playlist, "--start", start,
+            "--mode", os.environ["MODE"]]
+runpy.run_path(os.path.join({src!r}, "disc_reader.py"), run_name="__main__")
+"""
+
+
+@pytest.mark.parametrize("mode", ["2d", "3d"])
+def test_stop_lets_the_real_reader_close_the_disc(tmp_path: Path, mode: str) -> None:
+    """#356, the real thing: disc_reader.py as stage 0 of a chain whose next stage
+    never reads, stopped mid-stream: the reader must see its output closed, end by
+    itself (exit 0) and close the disc (the marker its fake close() writes)."""
+    src = Path(disc_reader.__file__).resolve().parent
+    script = tmp_path / "reader_child.py"
+    script.write_text(READER_CHILD.format(src=str(src), tests=str(Path(__file__).parent)))
+    stream_marker, close_marker = tmp_path / "streaming", tmp_path / "closed"
+    never_reads = [sys.executable, "-c", "import time; time.sleep(60)"]
+    chain = ProcessChain(
+        [[sys.executable, str(script)], never_reads],
+        env={"MODE": mode, "STREAM_MARKER": str(stream_marker),
+             "CLOSE_MARKER": str(close_marker)})
+    try:
+        deadline = time.monotonic() + 15
+        while not stream_marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)              # wait for the reader to stream, not a fixed sleep
+        assert stream_marker.exists()    # the reader is streaming (its first unit is read)
+        started = time.monotonic()
+        chain.stop(5)
+        assert time.monotonic() - started < 5
+        assert close_marker.exists()                     # the disc was closed
+        assert chain.processes[0].returncode == 0        # ended by itself, not killed
+        assert chain.processes[1].returncode != 0
+    finally:
+        chain.stop(5)

@@ -1,8 +1,10 @@
 """procchain.py — chain subprocess stages like a shell pipe (`a | b | c`), but
 from Python, with no shell and no process group: one subprocess.Popen per
 stage, each stage's stdout wired into the next one's stdin. The same on Linux,
-Windows and macOS (no os.killpg, no job object): stopping kills every process
-in the list this module keeps, straight from Python.
+Windows and macOS (no os.killpg, no job object): stopping ends every process
+in the list this module keeps, straight from Python — every stage after the
+first at once, so stage 0's output is closed and it can end by itself and
+clean up what it holds (the disc), a SIGKILL only for what does not end.
 
 `failed()` mirrors bash's `pipefail`: a stage that exits nonzero fails the
 whole chain even once a later stage has gone on to read its (truncated)
@@ -19,6 +21,7 @@ from typing import IO, Any
 
 log = logging.getLogger("bd3d_fs")
 KILL_WAIT = 5      # seconds killed stages get to exit (library.py has its own, for Generator)
+CLOSE_GRACE = 2.0  # seconds stage 0 gets to end by itself once the later stages are killed (#356)
 
 
 def _stage_name(argv: Sequence[str]) -> str:
@@ -94,10 +97,24 @@ class ProcessChain:
         return self.failed()
 
     def stop(self, timeout: float) -> None:
-        """Kill every process still running, then wait up to `timeout` for each:
-        SIGKILL (or, on Windows, TerminateProcess) waits for a process stuck in
-        the kernel (a drive that does not answer a read), so this must not hang
-        an eject or the program's exit on it."""
+        """End the chain: kill every stage after the first at once, so stage 0 sees
+        its output closed and gets up to min(CLOSE_GRACE, timeout) to end by itself
+        and clean up what it holds (the disc, #356); then kill whatever is still
+        running and wait up to `timeout` for each. A chain of one stage is killed at
+        once: nobody closes its output. The last wait must not hang an eject or the
+        exit on a process stuck in the kernel (a drive that does not answer)."""
+        if not self.processes:
+            return
+        for p in self.processes[1:]:
+            if p.poll() is None:
+                with contextlib.suppress(OSError):
+                    p.kill()
+        if len(self.processes) > 1:
+            # stage 0's output is closed now (EOF or EPIPE on its next write):
+            # it may end by itself, cleaning up what it holds
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self.processes[0].wait(min(CLOSE_GRACE, timeout))
+        # last resort: kill whatever is still running
         for p in self.processes:
             if p.poll() is None:
                 with contextlib.suppress(OSError):
