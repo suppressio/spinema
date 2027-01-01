@@ -19,6 +19,29 @@ CAT = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buff
 # on every OS, while the stages before it may still be running
 QUIT = [sys.executable, "-c", "pass"]
 
+SRC = Path(procchain.__file__).resolve().parent
+
+
+def _cleaner(marker: Path) -> list[str]:
+    """A stage of disc_reader.py's shape: writes until its output is closed, then
+    writes `marker`, points stdout at /dev/null and exits 0. It writes through
+    osplatform.stage_output(), so it also works on Windows, where a write to a pipe
+    with no reader raises OSError(EINVAL), not BrokenPipeError (#356)."""
+    return [sys.executable, "-c", (
+        "import os, sys\n"
+        f"sys.path.insert(0, {str(SRC)!r})\n"
+        "from osplatform import stage_output\n"
+        "out = stage_output()\n"
+        "try:\n"
+        "    while True:\n"
+        "        out.write(b'x' * 65536)\n"
+        "        out.flush()\n"
+        "except BrokenPipeError:\n"
+        f"    open({str(marker)!r}, 'w').write('closed')\n"
+        "    os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())\n"
+        "    sys.exit(0)\n"
+    )]
+
 
 def test_stdout_flows_through_every_stage() -> None:
     chain = ProcessChain([
@@ -121,6 +144,47 @@ def test_stop_kills_every_process() -> None:
     chain.stop(5)
     assert time.monotonic() - started < 5                 # killed, not waited out
     assert all(p.poll() is not None for p in chain.processes)
+
+
+@pytest.mark.parametrize("later_stages", [1, 2])
+def test_stop_lets_the_first_stage_end_by_itself_when_its_output_is_closed(
+        tmp_path: Path, later_stages: int) -> None:
+    """#356: stop() kills every stage after the first at once, so stage 0 sees
+    its output closed and gets the grace to end by itself, cleaning up what it
+    holds (disc_reader closes the disc, which ends libmmbd's makemkvcon helper).
+    A later stage that never reads must not keep stage 0 blocked on its pipe."""
+    marker = tmp_path / "cleaned-up"
+    sleepy = [sys.executable, "-c", "import time; time.sleep(60)"]   # never reads its input
+    chain = ProcessChain([_cleaner(marker), *([sleepy] * later_stages)])
+    started = time.monotonic()
+    chain.stop(5)
+    assert marker.read_text() == "closed"               # it got the time to clean up
+    assert chain.processes[0].returncode == 0           # ended by itself, not killed
+    assert all(p.poll() is not None for p in chain.processes)
+    assert time.monotonic() - started < 5
+
+
+def test_stop_of_a_one_stage_chain_does_not_wait_the_grace() -> None:
+    """A chain of one stage (the loading animation's ffmpeg) has nobody closing its
+    output: it is killed at once, with no grace (#356)."""
+    sleepy = [sys.executable, "-c", "import time; time.sleep(60)"]
+    chain = ProcessChain([sleepy])
+    started = time.monotonic()
+    chain.stop(5)
+    assert time.monotonic() - started < procchain.CLOSE_GRACE
+    assert chain.processes[0].poll() is not None
+
+
+def test_stop_kills_a_stage_that_does_not_end_within_the_grace() -> None:
+    """#356: a stage that never looks at its output (stuck on a drive read) is
+    killed after the grace, and stop() still returns within the timeout."""
+    sleepy = [sys.executable, "-c", "import time; time.sleep(60)"]
+    chain = ProcessChain([sleepy, sleepy])
+    started = time.monotonic()
+    chain.stop(2)
+    assert time.monotonic() - started < 2 + procchain.CLOSE_GRACE   # grace, then killed
+    assert all(p.poll() is not None for p in chain.processes)
+    assert chain.processes[0].returncode != 0           # killed, not exited by itself
 
 
 def test_stop_does_not_hang_on_a_stuck_process(caplog: pytest.LogCaptureFixture) -> None:

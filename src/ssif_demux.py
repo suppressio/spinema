@@ -28,6 +28,8 @@ from collections import deque
 from collections.abc import Iterator
 from typing import BinaryIO
 
+from osplatform import stage_output
+
 BASE_PID = 0x1011
 DEP_PID = 0x1012
 SOURCE_PACKET = 192          # 4-byte TP_extra_header + 188-byte TS packet
@@ -183,10 +185,10 @@ def main() -> None:
         sys.exit(f"usage: {sys.argv[0]} <file.ssif | ->  > out.264")
     try:
         if sys.argv[1] == "-":
-            d = demux(sys.stdin.buffer, sys.stdout.buffer)
+            d = demux(sys.stdin.buffer, stage_output())
         else:
             with open(sys.argv[1], "rb") as src:
-                d = demux(src, sys.stdout.buffer)
+                d = demux(src, stage_output())
     except BrokenPipeError:
         sys.exit(0)
     sys.stderr.write(f"ssif_demux: {d.frames} stereo frames, {d.dropped} base frames dropped "

@@ -2,9 +2,10 @@
 osplatform.py — the handful of calls that differ by operating system: whether a
 disc is in a drive, which drives to look at by default, how to load a shared
 library, where temporary files, the program's log and the FUSE mount go by
-default, and how FUSE differs (libfuse3 or WinFsp). Linux,
-macOS and Windows are implemented; a further port adds branches here instead
-of touching every module that assumes one platform today.
+default, how FUSE differs (libfuse3 or WinFsp), and the stdout a pipeline stage
+writes to (stage_output). Linux, macOS and Windows are implemented; a further
+port adds branches here instead of touching every module that assumes one
+platform today.
 
 Named osplatform, not platform: the standard library already has a `platform`
 module (imported by mfusepy), and a module of ours with that
@@ -15,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import ctypes.util
+import errno
 import glob
 import logging
 import os
@@ -29,11 +31,11 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from ctypes import wintypes
 from enum import Enum, auto
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, BinaryIO, Protocol, cast
 
 log = logging.getLogger("bd3d_fs")
 
@@ -1596,3 +1598,48 @@ def multicast_bind_address(group: str) -> str:
     group itself, so it gets only that multicast and never datagrams sent to
     this host. Windows cannot bind a multicast address: to every interface."""
     return "0.0.0.0" if WINDOWS else group  # noqa: S104  joins the group, see above
+
+
+# ---- a pipeline stage's stdout: BrokenPipeError on every OS (#356) --------------------
+
+
+@contextlib.contextmanager
+def _einval_as_broken_pipe() -> Generator[None, None, None]:
+    """Turn an EINVAL from the wrapped call into BrokenPipeError."""
+    try:
+        yield
+    except OSError as e:
+        if e.errno == errno.EINVAL:
+            raise BrokenPipeError(errno.EPIPE, os.strerror(errno.EPIPE)) from e
+        raise
+
+
+class _StageOutput:
+    """A stage's stdout on Windows: sys.stdout.buffer behind the write, writelines
+    and flush the readers use. A plain object, not an io class: nothing flushes
+    it at destruction, after the reader has pointed fd 1 at /dev/null."""
+
+    def __init__(self, buffer: BinaryIO) -> None:
+        self._buffer = buffer
+
+    def write(self, b: bytes) -> int:
+        with _einval_as_broken_pipe():
+            return self._buffer.write(b)
+
+    def writelines(self, lines: Iterable[bytes]) -> None:
+        with _einval_as_broken_pipe():
+            self._buffer.writelines(lines)
+
+    def flush(self) -> None:
+        with _einval_as_broken_pipe():
+            self._buffer.flush()
+
+
+def stage_output() -> BinaryIO:
+    """The stdout a pipeline stage writes to (disc_reader.py, dvd_reader.py,
+    ssif_demux.py): sys.stdout.buffer as it is, except on Windows, where the C
+    runtime maps the pipe's ERROR_NO_DATA to EINVAL, not EPIPE, and the buffer is
+    wrapped to raise BrokenPipeError (#356)."""
+    if not WINDOWS:
+        return sys.stdout.buffer
+    return cast(BinaryIO, _StageOutput(sys.stdout.buffer))
