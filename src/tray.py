@@ -60,6 +60,7 @@ class Tray:
             options=osplatform.default_config_dir() / OPTIONS_FILE,
             program=spinema_command(),
             errors=osplatform.default_program_log().parent / "spinema-console.log",
+            log=osplatform.default_program_log(),
             popen=subprocess.Popen, status=self.read)
         self.window = LogWindow(
             osplatform.default_program_log(), f"Spinema - {self.t['log_title']}",
@@ -67,6 +68,7 @@ class Tray:
             popen=subprocess.Popen)
         self.status = self.read()
         self.owned = False
+        self.stuck: bool = False
         self.shown = False
         self.system = tray_options.system_lang(locale.getlocale()[0])
         self.seen_path = self.status_path.parent / tray_options.SEEN_FILE
@@ -97,7 +99,7 @@ class Tray:
         return [self.item(entry) for entry in
                 menu(self.status, self.controller.owned, self.t, self.drives,
                      output_visible=self.window.visible, options=options,
-                     pending=self.pending)]
+                     pending=self.pending, stuck=self.controller.stuck)]
 
     def remember(self) -> None:
         """The languages of the disc in the drive join those of earlier discs."""
@@ -154,23 +156,26 @@ class Tray:
         white flash on KDE) and lose the highlighted entry. The options file is
         read on every poll too, so a hand edit shows in the menu."""
         status, owned, shown = self.read(), self.controller.owned, self.window.visible
+        stuck = self.controller.stuck
         text = self.controller.options_text()
         # read again on every poll: a drive plugged in after the start (a USB
         # drive on a laptop) is what Eject opens while Spinema is stopped (#321)
         drives = tuple(osplatform.list_drives())
         started = self.controller.started_with
         pending = owned and started is not None and tray_options.pending(started, text)
-        if (status, owned, shown, text, pending, drives) == \
-                (self.status, self.owned, self.shown, self.options_text, self.pending,
-                 self.drives):
+        if (status, owned, shown, stuck, text, pending, drives) == \
+                (self.status, self.owned, self.shown, self.stuck, self.options_text,
+                 self.pending, self.drives):
             return
         if drives != self.drives:
             self.drives, self.names = drives, osplatform.drive_names(drives)
         self.shown, self.options_text = shown, text
-        if status != self.status or pending != self.pending:
+        # stuck too: when the process exits, owned changes but the status file
+        # still says what it said until it goes stale (#322)
+        if status != self.status or pending != self.pending or stuck != self.stuck:
             self.icon.icon = tray_icon.render(self.base, icon_state(status), pending)
-            self.icon.title = tooltip(status, self.t)
-        self.status, self.owned, self.pending = status, owned, pending
+            self.icon.title = tooltip(status, self.t, stuck)
+        self.status, self.owned, self.pending, self.stuck = status, owned, pending, stuck
         self.remember()
         self.icon.update_menu()
 

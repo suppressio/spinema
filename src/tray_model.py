@@ -51,6 +51,7 @@ TEXTS: dict[str, dict[str, str]] = {
     "en": {
         "not_running": "Spinema is not running", "no_disc": "No disc",
         "scanning": "Reading the disc...", "error": "Error: {}",
+        "stuck": "Spinema is not closing: the drive is stuck on a read",
         "start": "Start Spinema", "stop": "Stop Spinema",
         "elsewhere": "Running (started elsewhere)", "eject": "Eject disc",
         "open_thediscdb": "Open on TheDiscDB",
@@ -70,6 +71,7 @@ TEXTS: dict[str, dict[str, str]] = {
     "it": {
         "not_running": "Spinema non è avviato", "no_disc": "Nessun disco",
         "scanning": "Lettura del disco...", "error": "Errore: {}",
+        "stuck": "Spinema non si chiude: il lettore è bloccato in lettura",
         "start": "Avvia Spinema", "stop": "Ferma Spinema",
         "elsewhere": "Avviato altrove", "eject": "Espelli disco",
         "open_thediscdb": "Apri su TheDiscDB",
@@ -181,7 +183,11 @@ def thediscdb_url(content_hash: str) -> str:
     return f"https://thediscdb.com/search/disc?dischash={quote(content_hash)}"
 
 
-def _headline(status: Status, t: dict[str, str]) -> str:
+def _headline(status: Status, t: dict[str, str], stuck: bool = False) -> str:
+    if stuck:
+        # the status file goes stale and would read "not running": until the
+        # killed process exits, the headline says it is stuck (#322)
+        return t["stuck"]
     if not status.running:
         return t["not_running"]
     drive = current_drive(status)
@@ -221,23 +227,24 @@ SEPARATOR = Entry("-", "", enabled=False)
 
 def menu(status: Status, owned: bool, t: dict[str, str], drives: Sequence[str],
          output_visible: bool = False, options: Entry | None = None,
-         pending: bool = False) -> list[Entry]:
+         pending: bool = False, stuck: bool = False) -> list[Entry]:
     """The tray menu for this status; owned: the tray started this Spinema;
     drives: this machine's optical drives (osplatform.list_drives());
     output_visible: the log window is open; options: the Options submenu
     (tray_options.options_menu), else only the entry that opens the file;
-    pending: the options file changed since the tray started Spinema.
+    pending: the options file changed since the tray started Spinema;
+    stuck: stop() gave up on a killed process that has not exited yet (#322).
     Entries with key "-" are separators."""
     drive = current_drive(status) if status.running else None
     if owned:
-        start_stop = Entry("start_stop", t["stop"])
+        start_stop = Entry("start_stop", t["stop"])   # clickable while stuck: it tries again
     elif status.running:             # started by hand: shown, never started twice
         start_stop = Entry("start_stop", t["elsewhere"], enabled=False)
     else:
         start_stop = Entry("start_stop", t["start"])
     found = drive is not None and drive.lookup == "found"
     return [
-        Entry("title", _headline(status, t), enabled=False),
+        Entry("title", _headline(status, t, stuck), enabled=False),
         Entry("thediscdb", t["open_thediscdb"] if found else t["contribute"],
               enabled=drive is not None and bool(drive.content_hash)),
         SEPARATOR,
@@ -253,8 +260,8 @@ def menu(status: Status, owned: bool, t: dict[str, str], drives: Sequence[str],
     ]
 
 
-def tooltip(status: Status, t: dict[str, str]) -> str:
-    return f"Spinema - {_headline(status, t)}"
+def tooltip(status: Status, t: dict[str, str], stuck: bool = False) -> str:
+    return f"Spinema - {_headline(status, t, stuck)}"
 
 
 IconState = Literal["stopped", "idle", "busy", "ready", "error"]
@@ -299,13 +306,26 @@ def end_process(process: Process) -> bool:
     return False
 
 
+def _append_to_program_log(path: Path, message: str) -> None:
+    """One line in the program's log file, in the format of its own lines, so
+    the log window (#252) shows it like any other. A file that cannot be
+    written must not break Stop or Quit: say it and go on."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
+    except OSError as e:
+        log.warning("cannot write the log file %s: %s", path, e)
+
+
 class Controller:
     """Starts Spinema as a child (`spinema @<options file>`), stops and restarts it."""
 
-    def __init__(self, options: Path, program: Sequence[str], errors: Path,
+    def __init__(self, options: Path, program: Sequence[str], errors: Path, log: Path,
                  popen: Callable[..., Process], status: Callable[[], Status]) -> None:
         self.options = options
         self.errors = errors
+        self.log = log                  # the program's log, for the warnings the log window reads
         self._program = list(program)
         self._errors: Any = None
         # Start and Stop run on threads of their own: one at a time
@@ -313,12 +333,21 @@ class Controller:
         self._popen = popen
         self._status = status
         self._process: Process | None = None
+        self._stuck: Process | None = None    # the process stop() gave up on (#322)
         # the options file as Spinema was started with it (None: never started)
         self.started_with: str | None = None
 
     @property
     def owned(self) -> bool:
         return self._process is not None and self._process.poll() is None
+
+    @property
+    def stuck(self) -> bool:
+        """True from when stop() gave up on a killed process until that process
+        exits (a drive read stuck in the kernel survives even kill): the menu
+        and the tooltip say so (#322). False during a normal stop."""
+        process = self._stuck
+        return process is not None and process.poll() is None
 
     def ensure_options(self) -> None:
         """Created on first start with --lookup, so the TheDiscDB entry knows
@@ -377,6 +406,7 @@ class Controller:
                 stdout=subprocess.DEVNULL, stderr=self._errors,
                 env={**os.environ, STOP_ON_EOF: "1", "PYTHONIOENCODING": "utf-8"},
                 creationflags=flags)
+            self._stuck = None
 
     def stop(self, timeout: float = STOP_TIMEOUT) -> None:
         """Owned until it has exited: no second Spinema on a share still in use."""
@@ -391,10 +421,14 @@ class Controller:
                     if not end_process(process):
                         # stuck in the kernel (a drive read): still ours, so no
                         # second Spinema starts; owned turns False once it exits
-                        log.warning("Spinema did not exit %ss after being killed",
-                                    END_TIMEOUT)
+                        message = (f"Spinema is not closing: the drive is stuck on a read "
+                                   f"(still running {END_TIMEOUT}s after being killed)")
+                        log.warning("%s", message)
+                        self._stuck = process
+                        _append_to_program_log(self.log, message)
                         return
             self._process = None
+            self._stuck = None
             self._close_errors()
 
     def _close_errors(self) -> None:
