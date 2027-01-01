@@ -65,6 +65,13 @@ il titolo del disco, "Lettura del disco..." o l'errore.
 | Mostra output / Nascondi output | Apre e chiude la finestra del log (vedi sotto). |
 | Esci | Ferma Spinema se è del tray, poi chiude il tray. |
 
+Dopo "Ferma Spinema", se il programma non si chiude perché il lettore è
+bloccato in lettura, il titolo del menu e il tooltip dicono "Spinema non si
+chiude: il lettore è bloccato in lettura" finché il programma non esce. La
+voce "Ferma Spinema" resta cliccabile per riprovare. Lo stesso avviso viene
+scritto nel log di Spinema, così è anche nella finestra dell'output
+("Mostra output").
+
 ## Il menu Opzioni
 
 Il sottomenu Opzioni imposta le opzioni di Spinema più usate. Le sue voci e

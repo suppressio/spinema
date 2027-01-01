@@ -1,6 +1,8 @@
 """spinema-tray's logic (#251), without pystray or a display: the status file read,
 the menu shown for it, the URL, and starting/stopping Spinema with a fake process."""
 import json
+import logging
+import re
 import subprocess
 import sys
 from collections.abc import Callable
@@ -10,11 +12,14 @@ from typing import Any
 import pytest
 
 import tray_model
+from log_follow import LogFollower
 from status import HEARTBEAT
 from tray_model import Controller, Entry, Status, read_status
 
 NOW = 1_800_000_000.0
 EN = tray_model.texts("en")
+STUCK_WARNING = ("Spinema is not closing: the drive is stuck on a read "
+                 f"(still running {tray_model.END_TIMEOUT}s after being killed)")
 
 
 def _write(path: Path, *, running: bool = True, age: float = 1.0,
@@ -145,6 +150,22 @@ def test_menu_scanning_and_error(tmp_path: Path) -> None:
     error = read_status(_write(tmp_path / "b.json", drives={
         "/dev/sr0": _drive("error", message="cannot decrypt")}), NOW)
     assert _entries(error)["title"].label == "Error: cannot decrypt"
+
+
+def test_menu_and_tooltip_while_stuck(tmp_path: Path) -> None:
+    """#322: while the killed process has not exited, the headline says it is
+    stuck, whatever the status file says (it goes stale and would read "not
+    running"); Stop stays clickable, it tries again."""
+    status = read_status(_write(tmp_path / "s.json", running=False), NOW)
+    entries = {e.key: e for e in tray_model.menu(status, True, EN, (), stuck=True)}
+    assert entries["title"].label == "Spinema is not closing: the drive is stuck on a read"
+    assert entries["start_stop"] == Entry("start_stop", "Stop Spinema", enabled=True)
+    assert tray_model.tooltip(status, EN, stuck=True) == \
+        "Spinema - Spinema is not closing: the drive is stuck on a read"
+    it = tray_model.texts("it")
+    stuck_it = {e.key: e for e in tray_model.menu(status, True, it, (), stuck=True)}
+    assert stuck_it["title"].label == "Spinema non si chiude: il lettore è bloccato in lettura"
+    assert tray_model.tooltip(status, EN) == "Spinema - Spinema is not running"
 
 
 def test_menu_started_elsewhere_cannot_be_started_or_stopped(tmp_path: Path) -> None:
@@ -282,15 +303,28 @@ class FakeStdin:
 
 
 def _controller(tmp_path: Path, started: list[FakeProcess],
-                status: Status | None = None) -> Controller:
+                status: Status | None = None, log: Path | None = None) -> Controller:
     def popen(args: list[str], **kwargs: Any) -> FakeProcess:  # noqa: ANN401
         process = FakeProcess(args, **kwargs)
         started.append(process)
         return process
 
     return Controller(options=tmp_path / "options.txt", program=["python3", "bd3d_fs.py"],
-                      errors=tmp_path / "spinema-console.log", popen=popen,  # pyright: ignore[reportArgumentType]
+                      errors=tmp_path / "spinema-console.log",
+                      log=log or tmp_path / "spinema.log", popen=popen,  # pyright: ignore[reportArgumentType]
                       status=lambda: status or Status(running=False, drives=()))
+
+
+def _stop_a_stuck_process(controller: Controller, started: list[FakeProcess]) -> FakeProcess:
+    """#322: the started process survives terminate and kill, and stop() with no
+    timeout gives up on it: it is stuck."""
+    controller.start()
+    process = started[0]
+    process.exits_on_eof = False
+    process.ignores_terminate = True
+    process.ignores_kill = True
+    controller.stop(timeout=0)
+    return process
 
 
 def test_start_creates_the_options_file_with_lookup(tmp_path: Path) -> None:
@@ -424,14 +458,96 @@ def test_stop_keeps_a_program_that_survives_kill(tmp_path: Path) -> None:
     second Spinema) until it really exits."""
     started: list[FakeProcess] = []
     controller = _controller(tmp_path, started)
-    controller.start()
-    started[0].exits_on_eof = False
-    started[0].ignores_terminate = True
-    started[0].ignores_kill = True
-    controller.stop(timeout=0)
+    process = _stop_a_stuck_process(controller, started)
     assert controller.owned
-    started[0].returncode = -9                       # it exits at last
+    process.returncode = -9                           # it exits at last
     assert not controller.owned
+
+
+def test_stop_marks_stuck_until_the_process_exits(tmp_path: Path) -> None:
+    """#322: a process that survives kill is stuck (a drive read in the
+    kernel): stuck from when stop() gives up on it until it really exits."""
+    started: list[FakeProcess] = []
+    controller = _controller(tmp_path, started)
+    assert not controller.stuck
+    process = _stop_a_stuck_process(controller, started)
+    assert controller.stuck
+    process.returncode = -9                           # it exits at last
+    assert not controller.stuck
+
+
+def test_a_normal_stop_is_not_stuck(tmp_path: Path) -> None:
+    started: list[FakeProcess] = []
+    controller = _controller(tmp_path, started)
+    controller.start()
+    controller.stop()
+    assert not controller.stuck
+
+
+def test_a_stop_that_succeeds_clears_stuck(tmp_path: Path) -> None:
+    """Stop again once the stuck process has exited: nothing left to stop, and
+    neither stuck nor owned come back."""
+    started: list[FakeProcess] = []
+    controller = _controller(tmp_path, started)
+    process = _stop_a_stuck_process(controller, started)
+    process.returncode = -9                           # it exits at last
+    controller.stop(timeout=0)                       # Stop again: nothing to stop now
+    assert not controller.stuck
+    assert not controller.owned
+
+
+def test_a_new_start_clears_stuck(tmp_path: Path) -> None:
+    started: list[FakeProcess] = []
+    controller = _controller(tmp_path, started)
+    process = _stop_a_stuck_process(controller, started)
+    assert controller.stuck
+    process.returncode = -9
+    controller.start()
+    assert len(started) == 2
+    assert not controller.stuck
+
+
+def test_the_stuck_warning_goes_to_the_program_log(tmp_path: Path) -> None:
+    """#322: the same warning in the file the log window follows, in its format
+    (bd3d_fs.py's file handler), so it is there when the window opens."""
+    log_path = tmp_path / "state" / "spinema.log"     # the folder does not exist yet
+    started: list[FakeProcess] = []
+    controller = _controller(tmp_path, started, log=log_path)
+    _stop_a_stuck_process(controller, started)
+    shown = LogFollower(log_path).read()              # what the window shows
+    assert re.fullmatch(rf"\d{{4}}-\d{{2}}-\d{{2}} \d{{2}}:\d{{2}}:\d{{2}} "
+                        rf"{re.escape(STUCK_WARNING)}\n", shown)
+
+
+def test_the_stuck_warning_is_appended_to_the_log(tmp_path: Path) -> None:
+    """Spinema may have the file open: the tray appends one line, and truncates
+    and holds open nothing."""
+    log_path = tmp_path / "spinema.log"
+    log_path.write_text("2026-01-02 03:04:05 spinema v1.3.0\n", encoding="utf-8")
+    follower = LogFollower(log_path)
+    assert follower.read() == "2026-01-02 03:04:05 spinema v1.3.0\n"
+    started: list[FakeProcess] = []
+    controller = _controller(tmp_path, started, log=log_path)
+    _stop_a_stuck_process(controller, started)
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "2026-01-02 03:04:05 spinema v1.3.0"
+    assert re.fullmatch(rf"\d{{4}}-\d{{2}}-\d{{2}} \d{{2}}:\d{{2}}:\d{{2}} "
+                        rf"{re.escape(STUCK_WARNING)}", lines[1])
+    assert follower.read().endswith(STUCK_WARNING + "\n")
+
+
+def test_a_log_file_that_cannot_be_written_does_not_break_stop(
+        tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """#322: a file that cannot be written (a folder in its place): Stop goes
+    on all the same, and says why on its own log."""
+    log_path = tmp_path / "spinema.log"
+    log_path.mkdir()                                 # opening it for append fails
+    started: list[FakeProcess] = []
+    controller = _controller(tmp_path, started, log=log_path)
+    with caplog.at_level(logging.WARNING, logger="spinema-tray"):
+        _stop_a_stuck_process(controller, started)
+    assert controller.stuck
+    assert any("cannot write" in record.message for record in caplog.records)
 
 
 def test_child_writes_utf8(tmp_path: Path) -> None:

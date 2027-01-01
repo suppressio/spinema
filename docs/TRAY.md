@@ -64,6 +64,12 @@ running", the disc's title, "Reading the disc..." or the error.
 | Show output / Hide output | Opens and closes the log window (see below). |
 | Quit | Stops Spinema if the tray owns it, then closes the tray. |
 
+After "Stop Spinema", if the program does not close because the drive is stuck
+on a read, the headline and the tooltip read "Spinema is not closing: the
+drive is stuck on a read" until the program exits. "Stop Spinema" stays
+clickable to try again. The same warning is written to Spinema's own log, so it
+is in the log window ("Show output") too.
+
 ## The Options menu
 
 The Options submenu sets the most used Spinema options. Its entries and
