@@ -757,6 +757,14 @@ def _offered(items: list[PlayItem], audio_langs: list[str] | None) -> int:
     return len(langs & set(audio_langs)) if audio_langs else len(langs)
 
 
+def _best_variant(variants: Sequence[PlaylistTitle], audio_langs: list[str] | None
+                  ) -> PlaylistTitle:
+    """Of the region variants of one title, the one that offers the most of the languages
+    asked for (#280/#318); on a tie the first, which _region_variants() puts first
+    (the catalogued one, on a --lookup disc)."""
+    return max(variants, key=lambda t: _offered(t.items, audio_langs))
+
+
 class PlaylistChoice(title_choice.TitleChoice[PlaylistTitle]):
     """The shared choice on a Blu-ray's playlists, with what only a Blu-ray has: 3D,
     and the region variants that differ in audio languages (#350)."""
@@ -793,7 +801,7 @@ class PlaylistChoice(title_choice.TitleChoice[PlaylistTitle]):
         its market's audio tracks, #280), the one that offers the most of the languages
         asked for; the longest among different cuts."""
         same = [t for t in group if t.content.keys() == group[0].content.keys()]
-        return max(same, key=lambda t: _offered(t.items, self.audio_langs))
+        return _best_variant(same, self.audio_langs)
 
     @override
     def is_whole(self, title: PlaylistTitle, parts: list[PlaylistTitle]) -> bool:
@@ -837,6 +845,13 @@ def _region_variants(title: PlaylistTitle, parsed: Sequence[PlaylistTitle]) -> l
         return [(it.clip, it.dep_clip, it.in_time, it.out_time) for it in t.items]
 
     return [title, *(t for t in parsed if t is not title and played(t) == played(title))]
+
+
+def _same_role(a: lookup.Role, b: lookup.Role) -> bool:
+    """Whether two catalogued playlists are the same title of the disc: kind, season
+    and episode agree. The title is free text — the same episode's region variants can
+    be catalogued as "Pilot" and "Pilot (Japanese)" — so it is not compared."""
+    return (a.kind, a.season, a.episode) == (b.kind, b.season, b.episode)
 
 
 def _apply_uniform_lang_label(sources: Sequence[Source]) -> None:
@@ -926,6 +941,25 @@ class BlurayDiscSource(DiscSource):
             # one title: nothing to choose, no query (_lookup); the hash all the same
             facts.content_hash = _content_hash(disc)
             roles = _lookup(path, facts, [t.playlist for t in titles], lookup_enabled)
+
+            def source_for(t: PlaylistTitle, *, episode: int = 0, extra: bool = False,
+                           online_title: str | None = None, online_season: int | None = None
+                           ) -> BlurayDiscSource:
+                """One source for `t`: it plays, among its region variants, the one
+                offering the most of the asked languages (`t` itself on a tie, #318),
+                and lists every variant's languages for the status file."""
+                variants = _region_variants(t, titles)
+                # a variant catalogued as another title of the disc is left alone:
+                # that other title plays it, not this one — but same kind, season and
+                # episode is the same title, whatever the catalogued title text says
+                playable = [v for v in variants if t.playlist not in roles
+                            or v.playlist not in roles
+                            or _same_role(roles[v.playlist], roles[t.playlist])]
+                played = _best_variant(playable, audio_langs)
+                return cls(path, audio_langs, _title=played, _variants=variants,
+                           _episode=episode, _extra=extra, _online_title=online_title,
+                           _online_season=online_season, _disc=disc, _info=info, _env=env)
+
             choice = _choice_by_role(
                 titles, roles, key=lambda t: t.playlist,
                 # same opening clip: variants of one title
@@ -933,21 +967,20 @@ class BlurayDiscSource(DiscSource):
                 is_3d=lambda t: _is_3d(t.items), has_3d=info.has_3d)
             if choice is not None:
                 log.info("%s: titles chosen as TheDiscDB lists them", path)
+                movie_found: list[Source] = [] if choice.movie is None else [
+                    source_for(choice.movie)]
                 episodes_found: list[Source] = [
-                    cls(path, audio_langs, _title=t, _episode=roles[t.playlist].episode or 0,
-                        _online_title=roles[t.playlist].title,
-                        _online_season=roles[t.playlist].season,
-                        _disc=disc, _info=info, _env=env)
+                    source_for(t, episode=roles[t.playlist].episode or 0,
+                               online_title=roles[t.playlist].title,
+                               online_season=roles[t.playlist].season)
                     for t in choice.episodes]
-                episodes_found += [cls(path, audio_langs, _title=t, _episode=i, _extra=True,
-                                       _online_title=roles[t.playlist].title,
-                                       _disc=disc, _info=info, _env=env)
-                                   for i, t in enumerate(choice.extras, 1)]
+                episodes_found += [
+                    source_for(t, episode=i, extra=True,
+                               online_title=roles[t.playlist].title)
+                    for i, t in enumerate(choice.extras, 1)]
                 # the language prefix rule (#80) is for a series' episodes, not the movie
                 _apply_uniform_lang_label(episodes_found)
                 # a movie disc with a bonus episode keeps its movie
-                movie_found: list[Source] = [] if choice.movie is None else [
-                    cls(path, audio_langs, _title=choice.movie, _disc=disc, _info=info, _env=env)]
                 return movie_found + episodes_found
 
             if not titles:
@@ -955,13 +988,11 @@ class BlurayDiscSource(DiscSource):
             offered = PlaylistChoice(info.has_3d, audio_langs).choose(titles)
             episodes, extras = offered.titles, offered.extras
             if len(episodes) < 2:
-                return [cls(path, audio_langs, _title=episodes[0],
-                            _variants=_region_variants(episodes[0], titles),
-                            _disc=disc, _info=info, _env=env)]
+                return [source_for(episodes[0])]
             found: list[Source] = [
-                cls(path, audio_langs, _title=t, _episode=i, _extra=extra,
-                    _online_title=roles[t.playlist].title if t.playlist in roles else None,
-                    _disc=disc, _info=info, _env=env)
+                source_for(t, episode=i, extra=extra,
+                           online_title=roles[t.playlist].title if t.playlist in roles
+                           else None)
                 for group, extra in ((episodes, False), (extras, True))
                 for i, t in enumerate(group, 1)]
             _apply_uniform_lang_label(found)

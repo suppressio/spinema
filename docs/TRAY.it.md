@@ -94,8 +94,10 @@ sottotitoli), la lingua del sistema, l'inglese, le lingue già scelte e tutte le
 lingue di tutti i dischi che Spinema ha aperto, anche quelle che ora non sono
 offerte. La tray le tiene in `seen-languages.json`, accanto al file di stato:
 una lingua vista una volta resta nel menu. Le lingue del disco nel lettore
-hanno il simbolo del disco (◉), così tra tante vedi quali ha questo disco. Per
-avere una lingua di un disco nuovo, inseriscilo, apri il menu e spuntala.
+hanno il simbolo del disco (◉), così tra tante vedi quali ha questo disco. Su un
+disco con varianti regionali sono elencate le lingue di ogni variante. Spunta
+una lingua e Spinema riproduce la variante che la contiene. Per avere una
+lingua di un disco nuovo, inseriscilo, apri il menu e spuntala.
 
 Un'opzione cambiata vale dal riavvio di Spinema: fino ad allora l'icona mostra
 il "!" arancione e la voce di riavvio lo dice. Con Spinema fermo non c'è niente da

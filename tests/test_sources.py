@@ -19,6 +19,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+import bd3d_fs
 import bluray as bluray_module
 import dvd
 import lookup
@@ -381,6 +382,62 @@ def test_bluray_variant_with_other_content_is_not_taken(monkeypatch: pytest.Monk
     assert s.playlist == "00091"
 
 
+def test_bluray_all_on_series_lists_the_variants_languages(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#318: a series chosen offline lists in the status file the languages of every
+    region variant of each episode, not only of the playlist played."""
+    iso = tmp_path / "Series.iso"
+    iso.write_text("")
+    disc = _region_variant_series()
+
+    def open_disc(path: str) -> tuple[MultiEpisodeBluray, DiscInfo, dict[str, str]]:
+        return disc, disc.info(), {}
+
+    monkeypatch.setattr(sources, "_open_disc", open_disc)
+    found = [s for s in BlurayDiscSource.all_on(str(iso), ["ita"])
+             if isinstance(s, BlurayDiscSource)]
+    assert [s.playlist for s in found] == ["00001", "00003"]
+    assert [s.all_audio_langs for s in found] == [["eng", "ita", "jpn"]] * 2
+    # the status file (#250), as the tray reads it: both markets' languages
+    assert bd3d_fs.ready_report(list(found)).audio_langs == ("eng", "ita", "jpn")
+
+
+def test_bluray_all_on_series_plays_the_variant_with_the_asked_language(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#318/#280: a language only another market's playlist of an episode lists makes
+    the next load play that variant, and the status file still lists every language."""
+    iso = tmp_path / "Series.iso"
+    iso.write_text("")
+    disc = _region_variant_series()
+
+    def open_disc(path: str) -> tuple[MultiEpisodeBluray, DiscInfo, dict[str, str]]:
+        return disc, disc.info(), {}
+
+    monkeypatch.setattr(sources, "_open_disc", open_disc)
+    found = [s for s in BlurayDiscSource.all_on(str(iso), ["jpn"])
+             if isinstance(s, BlurayDiscSource)]
+    assert [(s.playlist, s.audio_langs) for s in found] == [("00002", ["jpn"]),
+                                                            ("00004", ["jpn"])]
+    assert bd3d_fs.ready_report(list(found)).audio_langs == ("eng", "jpn", "ita")
+
+
+def test_bluray_all_on_movie_lists_the_variants_languages(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#318: a movie with region variants (#280) lists every variant's languages in
+    the status file, whichever of them is played."""
+    iso = tmp_path / "Dkr.iso"
+    iso.write_text("")
+    monkeypatch.setattr(sources, "_open_disc", opener(RegionVariantsBluray()))
+    found = [s for s in BlurayDiscSource.all_on(str(iso), ["ita"])
+             if isinstance(s, BlurayDiscSource)]
+    assert [s.playlist for s in found] == ["00091"]
+    assert bd3d_fs.ready_report(list(found)).audio_langs == ("eng", "ita", "fra", "jpn")
+    found = [s for s in BlurayDiscSource.all_on(str(iso), ["jpn"])
+             if isinstance(s, BlurayDiscSource)]
+    assert [(s.playlist, s.audio_langs) for s in found] == [("00092", ["jpn"])]
+    assert bd3d_fs.ready_report(list(found)).audio_langs == ("eng", "jpn", "ita", "fra")
+
+
 def test_bluray_no_title(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     disc = FakeBluray()
     def no_titles(self: FakeBluray) -> list[Title]:
@@ -425,6 +482,20 @@ class MultiEpisodeBluray:
 
     def close(self) -> None:
         self.closed = True
+
+
+def _region_variant_series() -> MultiEpisodeBluray:
+    """#280: every episode of this series has a region variant playlist, the same play
+    items with only its market's audio tracks in the STN (europe eng+ita, japan eng+jpn)."""
+    def ep(clip: str, audio: list[Stream]) -> Item:
+        return Item(clip, 0, 45_000 * 1200, audio=audio)
+
+    europe = [Stream(0x1100, "eng", 0x81), Stream(0x1101, "ita", 0x81)]
+    japan = [Stream(0x1100, "eng", 0x81), Stream(0x1108, "jpn", 0x81)]
+    return MultiEpisodeBluray({
+        "00001": [ep("00010", europe)], "00002": [ep("00010", japan)],
+        "00003": [ep("00020", europe)], "00004": [ep("00020", japan)],
+    })
 
 
 def test_bluray_all_on_dedup_and_audio_fallback(
@@ -2410,7 +2481,8 @@ def test_names_a_disc_gives_itself_are_not_numbered(monkeypatch: pytest.MonkeyPa
 
 
 def _roles_disc(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, disc: MultiEpisodeBluray,
-                roles: dict[str, Role]) -> list[BlurayDiscSource]:
+                roles: dict[str, Role], langs: list[str] | None = None
+                ) -> list[BlurayDiscSource]:
     """all_on() with --lookup on `disc`, TheDiscDB answering `roles` (#69)."""
     iso = tmp_path / "disc.iso"
     iso.write_text("")
@@ -2423,7 +2495,7 @@ def _roles_disc(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, disc: MultiEpis
 
     monkeypatch.setattr(sources, "_open_disc", open_disc)
     monkeypatch.setattr(sources.lookup, "disc_roles", disc_roles)
-    return [s for s in BlurayDiscSource.all_on(str(iso), lookup_enabled=True)
+    return [s for s in BlurayDiscSource.all_on(str(iso), langs, lookup_enabled=True)
             if isinstance(s, BlurayDiscSource)]
 
 
@@ -2658,6 +2730,115 @@ def test_bluray_lookup_roles_light_and_label_through_library(
         "Blu-ray/Light/ITAsubENG - S01E01 - Show - Pilot.ts",
         "Blu-ray/Light/ITAsubENG - S01E02 - Show - Second.ts",
         "Blu-ray/Light/ENGsubENG - S01E02 - Show - Second.ts"])
+
+
+def _region_variant_movie(japan: list[Stream]) -> MultiEpisodeBluray:
+    """#280 on a movie disc: 00091 and 00092 play the same clip (region variants), each
+    listing only its market's audio tracks in the STN; 00091 is the catalogued one."""
+    europe = [Stream(0x1100, "eng", 0x86), Stream(0x1105, "ita", 0x81),
+              Stream(0x1104, "fra", 0x81)]
+    return MultiEpisodeBluray({
+        "00091": [Item("00004", 0, 45_000 * 10650, audio=europe, pgs=PGS)],
+        "00092": [Item("00004", 0, 45_000 * 10650, audio=japan, pgs=PGS)],
+    }, name="The Dark Knight Rises - Blu-ray", volume_id="DARK_KNIGHT_RISES")
+
+
+@pytest.mark.parametrize(("japan", "langs", "playlist", "audio"), [
+    ([Stream(0x1100, "eng", 0x86), Stream(0x1108, "jpn", 0x81)], None,
+     "00091", ["eng", "ita", "fra"]),          # every language: the one with the most stays
+    ([Stream(0x1100, "eng", 0x86), Stream(0x1108, "jpn", 0x81)], ["eng"],
+     "00091", ["eng"]),                         # both offer it: the catalogued one stays
+    ([Stream(0x1100, "eng", 0x86), Stream(0x1108, "jpn", 0x81)], ["jpn"],
+     "00092", ["jpn"]),                         # only the variant offers it: that one plays
+    ([Stream(0x1100, "eng", 0x86), Stream(0x1108, "jpn", 0x81), Stream(0x1109, "deu", 0x81),
+      Stream(0x110A, "spa", 0x81)], None,
+     "00092", ["eng", "jpn", "deu", "spa"]),    # the variant offers more: it plays
+])
+def test_bluray_lookup_region_variants_movie(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, japan: list[Stream],
+        langs: list[str] | None, playlist: str, audio: list[str]) -> None:
+    """#318: on a disc TheDiscDB knows, the movie played is, among the region variants
+    of the catalogued title, the one offering the most of the languages asked for
+    (the catalogued one on a tie); the status file lists every variant's languages
+    either way, and the name is the catalogued one's."""
+    disc = _region_variant_movie(japan)
+    found = _roles_disc(monkeypatch, tmp_path, disc,
+                        {"00091": Role("MainMovie", "The Dark Knight Rises", None, None)},
+                        langs=langs)
+    assert [(s.playlist, s.audio_langs, s.name) for s in found] == \
+        [(playlist, audio, "The Dark Knight Rises")]
+    all_langs = tuple(dict.fromkeys(
+        a.lang for a in [*disc.playlists["00091"][0].audio, *japan]))
+    assert bd3d_fs.ready_report(list(found)).audio_langs == all_langs
+
+
+def test_bluray_lookup_region_variants_series(monkeypatch: pytest.MonkeyPatch,
+                                               tmp_path: Path) -> None:
+    """#318: a series TheDiscDB knows: an episode plays the region variant that offers
+    the language asked for; role, numbers and title stay the catalogued playlist's; the
+    status file lists every variant's languages."""
+    disc = _region_variant_series()
+    roles = {"00001": Role("Episode", "Pilot", 1, 1),
+             "00003": Role("Episode", "Second", 1, 2)}
+    found = _roles_disc(monkeypatch, tmp_path, disc, roles, langs=["jpn"])
+    assert [(s.playlist, s.name, s.audio_langs, s.all_audio_langs) for s in found] == [
+        ("00002", "S01E01 - Rick and Morty - Pilot", ["jpn"], ["eng", "ita", "jpn"]),
+        ("00004", "S01E02 - Rick and Morty - Second", ["jpn"], ["eng", "ita", "jpn"])]
+    assert bd3d_fs.ready_report(list(found)).audio_langs == ("eng", "ita", "jpn")
+    # no language asked: the catalogued playlists stay, every language still listed
+    found = _roles_disc(monkeypatch, tmp_path, disc, roles)
+    assert [(s.playlist, s.name) for s in found] == [
+        ("00001", "S01E01 - Rick and Morty - Pilot"),
+        ("00003", "S01E02 - Rick and Morty - Second")]
+    assert bd3d_fs.ready_report(list(found)).audio_langs == ("eng", "ita", "jpn")
+
+
+def test_bluray_lookup_variants_catalogued_with_another_title_text(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#318: both region variants of an episode catalogued with the same kind, season
+    and episode but a different title text ("Pilot" and "Pilot (Japanese)") are still
+    variants of one title: with Japanese asked, the Japanese variant is played, and the
+    name keeps the title of the catalogued playlist chosen."""
+    disc = _region_variant_series()
+    roles = {"00001": Role("Episode", "Pilot", 1, 1),
+             "00002": Role("Episode", "Pilot (Japanese)", 1, 1),
+             "00003": Role("Episode", "Second", 1, 2),
+             "00004": Role("Episode", "Second (Japanese)", 1, 2)}
+    found = _roles_disc(monkeypatch, tmp_path, disc, roles, langs=["jpn"])
+    assert [(s.playlist, s.name, s.audio_langs, s.all_audio_langs) for s in found] == [
+        ("00002", "S01E01 - Rick and Morty - Pilot", ["jpn"], ["eng", "ita", "jpn"]),
+        ("00004", "S01E02 - Rick and Morty - Second", ["jpn"], ["eng", "ita", "jpn"])]
+
+
+def test_bluray_lookup_variant_with_other_content_is_not_taken(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#318: only a playlist with exactly the same play items is a region variant: an
+    equally long catalogued title on another clip is never played for its language,
+    and its languages are not listed as the movie's."""
+    disc = _region_variant_movie([Stream(0x1108, "jpn", 0x81)])
+    disc.playlists["00092"] = [Item("00005", 0, 45_000 * 10650,
+                                     audio=[Stream(0x1108, "jpn", 0x81)], pgs=PGS)]
+    found = _roles_disc(monkeypatch, tmp_path, disc,
+                        {"00091": Role("MainMovie", "The Dark Knight Rises", None, None)},
+                        langs=["jpn"])
+    assert [(s.playlist, s.audio_langs) for s in found] == [("00091", ["eng"])]
+    assert bd3d_fs.ready_report(list(found)).audio_langs == ("eng", "ita", "fra")
+
+
+def test_bluray_lookup_variant_catalogued_as_another_role_is_not_taken(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#318: a region variant TheDiscDB catalogues as another title of the disc (here the
+    bonus episode) is not played by the movie, even for its language; the extra plays
+    it, and the movie still lists its languages."""
+    disc = _region_variant_movie([Stream(0x1100, "eng", 0x86), Stream(0x1108, "jpn", 0x81)])
+    found = _roles_disc(monkeypatch, tmp_path, disc, {
+        "00091": Role("MainMovie", "The Dark Knight Rises", None, None),
+        "00092": Role("Episode", "Bonus", 1, 1)}, langs=["jpn"])
+    assert [(s.playlist, s.name, s.subfolder) for s in found] == [
+        ("00091", "The Dark Knight Rises", ""),
+        ("00092", "S01E01 - The Dark Knight Rises - Bonus", "")]
+    assert found[0].all_audio_langs == ["eng", "ita", "fra", "jpn"]
+    assert bd3d_fs.ready_report(list(found)).audio_langs == ("eng", "ita", "fra", "jpn")
 
 
 class LabeledSeriesDvd(FakeDvd):

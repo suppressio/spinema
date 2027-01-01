@@ -92,8 +92,10 @@ system's language, English, the languages already chosen, and every language of
 every disc Spinema has opened, including the ones not offered now. The tray
 keeps them in `seen-languages.json`, next to the status file, so a language
 seen once stays in the menu. The languages of the disc in the drive carry a
-disc mark (◉), so among many you see which ones this disc has. To get a
-language of a new disc, insert it, open the menu and tick it.
+disc mark (◉), so among many you see which ones this disc has. On a disc with
+region variants, the languages of every variant are listed. Ticking a language
+plays the variant that has it. To get a language of a new disc, insert it,
+open the menu and tick it.
 
 A changed option applies when Spinema restarts: the icon shows the orange "!"
 and the restart entry says so until then. With Spinema stopped there is nothing
