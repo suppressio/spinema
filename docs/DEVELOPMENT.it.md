@@ -284,7 +284,7 @@ GitHub esegue la build in `debian:trixie` (`.github/workflows/windows-installer.
 ## Release
 
 1. Tutto nei commit, `scripts/check.sh` pulito, il controllo di GitHub verde.
-2. Un tag annotato e la release: `git tag -a v1.2.0 -m v1.2.0 && git push origin v1.2.0`, poi `gh release create v1.2.0` con le note. Il `.deb` (`.github/workflows/deb.yml`) e `spinema-installer.exe` (`.github/workflows/windows-installer.yml`) li allega GitHub da solo, compilati dal tag.
+2. Il manutentore lancia `gop release`, uno strumento privato che porta `main` su `next`, mette il tag sul commit, crea la release di GitHub e chiude le issue rilasciate. Nessuno mette il tag o crea la release a mano: le issue e `main` resterebbero indietro. Il `.deb` (`.github/workflows/deb.yml`) e `spinema-installer.exe` (`.github/workflows/windows-installer.yml`) li allega GitHub da solo, compilati dal tag.
 3. `install.sh`, `update.sh` e l'immagine Docker scrivono il tag in un file `version` accanto al programma. Gli utenti aggiornano con `scripts/update.sh`.
 
 I numeri di versione seguono cosa cambia per chi usa il programma: una funzione nuova o un nuovo tipo di disco è una versione minore (1.1 → 1.2), solo correzioni una patch (1.1.0 → 1.1.1).
