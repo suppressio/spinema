@@ -1,10 +1,11 @@
 """
-tray_options.py — the tray's Options menu (#275), read from and written to the
-options file the tray starts Spinema with (`spinema @options.txt`). One file:
-the menu shows what the file says, a choice in the menu rewrites that one line,
-and a hand edit shows in the menu. Everything else in the file (comments,
-options the menu does not handle, their order) is left as it is; an option set
-back to its default is removed.
+tray_options.py — the tray's Options menu (#275) and Advanced options window
+(#284), read from and written to the options file the tray starts Spinema with
+(`spinema @options.txt`). One file: the menu shows what the file says, a choice
+in the menu rewrites that one line, the window rewrites the lines it changed,
+and a hand edit shows in both. Everything else in the file (comments, options
+neither handles, their order) is left as it is; an option set back to its
+default is removed.
 
 Lines are read as Spinema reads them (bd3d_fs.OptionsFileParser): one option a
 line, `--name=value` or `--name value`, `#` comments; when an option is given
@@ -15,15 +16,24 @@ import locale
 import os
 import re
 import tempfile
-from dataclasses import dataclass, fields, replace
+from collections.abc import Callable
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
 from langs import lang, lang_list
+from osplatform import (
+    default_mount_point,
+    default_program_log,
+    default_temp_dir,
+    fuse_creates_mount_point,
+)
 from tray_model import SEPARATOR, Entry
 
-__all__ = ["DISC", "SEEN_FILE", "Options", "Seen", "apply", "load_seen", "merge_seen",
-           "options_menu", "parse", "pending", "save_seen", "system_lang", "update"]
+__all__ = ["ADVANCED_LAYOUT", "ADVANCED_NAMES", "DISC", "ENCODER_CHOICES", "SEEN_FILE", "Advanced",
+           "Options", "Row", "Seen", "apply", "check_advanced", "clean", "error_line", "load_seen",
+           "merge_seen", "options_menu", "parse", "parse_advanced", "pending", "picked_mount",
+           "save_seen", "shipped_loaders", "system_lang", "update", "update_advanced"]
 
 DISC = "\N{FISHEYE}"       # ◉ marks the languages of the disc in the drive
 SEEN_FILE = "seen-languages.json"
@@ -67,8 +77,8 @@ def _split(line: str) -> tuple[str, str | None] | None:
     return parts[0], parts[1].strip() if len(parts) > 1 else None
 
 
-def _field_of(name: str) -> str | None:
-    return next((f for f, names in NAMES.items() if name in names), None)
+def _field_of(name: str, names: dict[str, tuple[str, ...]] = NAMES) -> str | None:
+    return next((f for f, ns in names.items() if name in ns), None)
 
 
 def _value(field: str, name: str, value: str | None) -> Any:  # noqa: ANN401
@@ -111,11 +121,12 @@ def _line(field: str, value: Any) -> str | None:  # noqa: ANN401
     return f"--{field.replace('_', '-')}={value}"
 
 
-def _set(lines: list[str], field: str, new: str | None, newline: str) -> list[str]:
+def _set(lines: list[str], field: str, new: str | None, newline: str,
+         names: dict[str, tuple[str, ...]] = NAMES) -> list[str]:
     """Its last line rewritten in place (indent and comment kept), the others dropped;
     appended when there is none; all dropped when new is None."""
     mine = [n for n, line in enumerate(lines)
-            if (o := _split(line)) is not None and _field_of(o[0]) == field]
+            if (o := _split(line)) is not None and _field_of(o[0], names) == field]
     keep = mine[-1] if mine and new is not None else None
     out: list[str] = []
     for n, line in enumerate(lines):
@@ -144,6 +155,214 @@ def update(text: str, options: Options) -> str:
         if value != getattr(before, f.name):
             lines = _set(lines, f.name, _line(f.name, value), newline)
     return "".join(lines)
+
+
+# --- the Advanced options window (#284) ----------------------------------------
+# The options that do not fit the menu, as the raw strings of the file: a value
+# the window cannot read (e.g. --http-port=abc, the case that keeps Spinema
+# from starting today) stays as it is, with its error, so it can be repaired
+# in the window. They get a dataclass of their own, not a place in Options: the
+# menu's fields are typed (choices, language lists, booleans) and a value
+# Spinema refuses reads as the default there, while the window must show the
+# raw value; one parser of the lines (_split, _set, last one wins) serves both.
+
+# --encoder's choices, as in bd3d_fs.build_parser() (choices=["auto", *ENCODERS]);
+# test_advanced_defaults_are_the_parser_defaults compares them, so they cannot drift
+ENCODER_CHOICES = ("auto", "nvenc", "vaapi", "x264", "videotoolbox")
+
+
+@dataclass(frozen=True)
+class Advanced:
+    """The options the window handles, with Spinema's defaults (bd3d_fs.build_parser).
+    Values are the raw strings of the file; debug: "" no line, "1" a plain
+    --debug, anything else as written in the file: the window's checkbox reads it
+    as on, and Save writes a plain --debug."""
+    encoder: str = "auto"
+    sub_depth: str = "8"
+    loader: str = "retrowave"
+    loader_3d: str = "none"
+    http_port: str = "8201"
+    mount: str = field(default_factory=default_mount_point)
+    log: str = field(default_factory=lambda: str(default_program_log()))
+    log_file: str = field(default_factory=lambda: os.path.join(default_temp_dir(),
+                                                                "bd3d-pipeline.log"))
+    debug: str = ""
+
+
+ADVANCED_NAMES: dict[str, tuple[str, ...]] = {
+    "encoder": ("--encoder",), "sub_depth": ("--sub-depth",), "loader": ("--loader",),
+    "loader_3d": ("--loader-3d",), "http_port": ("--http-port",), "mount": ("--mount",),
+    "log": ("--log",), "log_file": ("--log-file",), "debug": ("--debug",),
+}
+
+
+def parse_advanced(text: str) -> Advanced:
+    """The advanced options as the file says them now; an unreadable value stays
+    as it is. The last line of an option wins, as in argparse."""
+    found: dict[str, str] = {}
+    for line in text.splitlines():
+        option = _split(line)
+        if option is None:
+            continue
+        name, value = option
+        field = _field_of(name, ADVANCED_NAMES)
+        if field is not None:
+            found[field] = "1" if field == "debug" and value is None else (value or "")
+    return replace(Advanced(), **found)
+
+
+def _advanced_line(field: str, value: str) -> str | None:
+    """The line that sets this value; None for the default (no line)."""
+    if value == getattr(Advanced(), field):
+        return None
+    if field == "debug":
+        return "--debug"                # the window's checkbox: on/off only
+    return f"--{field.replace('_', '-')}={value}"
+
+
+def update_advanced(text: str, before: Advanced, after: Advanced) -> str:
+    """The file with the lines of the options changed in the window rewritten
+    (after vs before, what the window showed when it opened); everything else in
+    `text` — a change made from the tray's menu meanwhile included — stays as
+    it is. `text` is the file reread on Save."""
+    lines = text.splitlines(keepends=True)
+    newline = "\r\n" if "\r\n" in text else "\n"
+    for f in fields(Advanced):
+        value = getattr(after, f.name)
+        if value != getattr(before, f.name):
+            lines = _set(lines, f.name, _advanced_line(f.name, value), newline, ADVANCED_NAMES)
+    return "".join(lines)
+
+
+def shipped_loaders() -> tuple[str, ...]:
+    """The names of the animations shipped in loaders/ (bd3d_fs's --loader)."""
+    folder = Path(__file__).resolve().parent.parent / "loaders"
+    return tuple(sorted(p.stem for p in folder.glob("*.mp4")))
+
+
+def _whole_in(value: str, low: int, high: int) -> bool:
+    """A whole number in [low, high], read as bd3d_fs reads it (type=int / tcp_port)."""
+    try:
+        number = int(value)
+    except ValueError:
+        return False
+    return low <= number <= high
+
+
+def _check_option(name: str, value: str, shipped: tuple[str, ...],
+                  is_file: Callable[[str], bool],
+                  encoders: tuple[str, ...]) -> str | None:
+    """The error key for one option's value, None when it can be saved."""
+    if name == "encoder":
+        error = None if value in encoders else "encoder"
+    elif name == "sub_depth":
+        error = None if _whole_in(value, 0, 999) else "depth"   # behind/off the screen
+    elif name == "http_port":
+        error = None if _whole_in(value, 1, 65535) else "port"
+    elif name in ("loader", "loader_3d"):
+        if not value:
+            error = "empty"
+        elif value != "none" and value not in shipped and not is_file(value):
+            error = "loader"
+        else:
+            error = None
+    elif name == "log" and value == "none":
+        error = None
+    elif not value:
+        error = "empty"
+    elif value.startswith("~"):               # expanded only in the loader options
+        error = "tilde"
+    else:
+        error = None
+    return error
+
+
+def check_advanced(a: Advanced, *, shipped: tuple[str, ...] | None = None,
+                   is_file: Callable[[str], bool] = lambda p: Path(p).expanduser().is_file(),
+                   encoders: tuple[str, ...] = ENCODER_CHOICES,
+                   opened: Advanced | None = None) -> dict[str, str]:
+    """field -> error key, for every value that cannot be saved as it is. The keys
+    are the adv_err_* texts of tray_model.TEXTS. Paths: Spinema cuts a value at
+    " #" (a comment), so that is refused for all; "~" is expanded only in the
+    loader options (bd3d_fs.loader_video calls expanduser), never in --mount,
+    --log or --log-file: refused there. `encoders` is what this system can have
+    (pipeline.encoder_choices): the parser's list by default, the window passes
+    the smaller one. --debug needs no check: the window's checkbox turns any
+    --debug line into on/off, and Save writes a plain --debug. `opened` is what the
+    window opened with: where FUSE creates the mount folder (Windows), one that is
+    there already is refused, but not the one in use, there because Spinema runs."""
+    if shipped is None:
+        shipped = shipped_loaders()
+    errors: dict[str, str] = {}
+    for f in fields(Advanced):
+        name = f.name
+        value = getattr(a, name)
+        if name == "debug":
+            continue
+        if re.search(r"\s#", value):           # Spinema would cut the value there
+            errors[name] = "comment"
+        else:
+            error = _check_option(name, value, shipped, is_file, encoders)
+            if error is not None:
+                errors[name] = error
+    if ("mount" not in errors and opened is not None and a.mount != opened.mount
+            and fuse_creates_mount_point() and os.path.lexists(a.mount)):
+        errors["mount"] = "mount"
+    return errors
+
+
+def picked_mount(folder: str) -> str:
+    """--mount for a folder picked with Browse: that one, or where FUSE creates the
+    mount folder itself (Windows) a new one in it, named as the default's."""
+    path = Path(folder)
+    return str(path / "Disks" if fuse_creates_mount_point() else path)
+
+
+def clean(a: Advanced) -> Advanced:
+    """The values as the file keeps them: no spaces at their ends."""
+    return replace(a, **{f.name: getattr(a, f.name).strip() for f in fields(Advanced)})
+
+
+@dataclass(frozen=True)
+class Row:
+    """One row of the Advanced options window, as data options_window.py builds
+    the widget of and the test reads: the Advanced field it edits, the label's
+    text key, the widget kind, the hint's text key, the Browse button's dialog
+    kind ("" for none)."""
+    field: str
+    label: str
+    kind: str
+    hint: str = ""
+    browse: str = ""
+
+
+# The window's layout: (section text key, its rows). Every field of Advanced has
+# a row (tested); the kinds are the ones options_window.py knows how to build.
+ADVANCED_LAYOUT: tuple[tuple[str, tuple[Row, ...]], ...] = (
+    ("adv_video", (
+        Row("encoder", "adv_encoder", "encoder", "adv_encoder_hint"),
+        Row("sub_depth", "adv_sub_depth", "depth", "adv_sub_depth_hint"),
+        Row("loader", "adv_loader", "loader", browse="open"),
+        Row("loader_3d", "adv_loader_3d", "loader", browse="open"),
+    )),
+    ("adv_network", (
+        Row("http_port", "adv_http_port", "port"),
+        Row("mount", "adv_mount", "path", browse="dir"),
+    )),
+    ("adv_log", (
+        Row("log", "adv_program_log", "log", browse="save"),
+        Row("log_file", "adv_log_file", "log", browse="save"),
+        Row("debug", "adv_debug", "check"),
+    )),
+)
+
+
+def error_line(t: dict[str, str], errors: dict[str, str]) -> str:
+    """The first wrong field as one line: its label first, then why ("Encoder:
+    Choose one of the list."). All wrong fields need not be listed."""
+    field, key = next(iter(errors.items()))
+    label = next(r.label for _, rows in ADVANCED_LAYOUT for r in rows if r.field == field)
+    return f"{t[label]}: {t[f'adv_err_{key}']}"
 
 
 def _toggle(chosen: tuple[str, ...] | None, code: str) -> tuple[str, ...]:

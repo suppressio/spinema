@@ -1520,6 +1520,31 @@ def default_mount_point() -> str:
     return "/srv/spinema/Disks"
 
 
+def _portal_color_scheme() -> str:
+    """The XDG desktop portal's answer to the color-scheme question, as text
+    ("(uint32 1,)" = dark); "" when it cannot be asked: no gdbus, no portal,
+    a timeout."""
+    try:
+        return subprocess.run(
+            ["gdbus", "call", "--session", "--dest", "org.freedesktop.portal.Desktop",
+             "--object-path", "/org/freedesktop/portal/desktop", "--method",
+             "org.freedesktop.portal.Settings.ReadOne",
+             "org.freedesktop.appearance", "color-scheme"],
+            capture_output=True, text=True, timeout=2, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def desktop_dark() -> bool:
+    """Whether the desktop is in dark mode, for the tray's options window
+    (#284): the XDG portal's answer on Linux, the same on KDE and GNOME; any
+    failure or timeout means light. Not asked off Linux: on Windows (and
+    macOS) the window keeps the native look."""
+    if not LINUX:
+        return False
+    return "uint32 1" in _portal_color_scheme()
+
+
 def fuse_creates_mount_point() -> bool:
     """Whether FUSE makes the mount folder itself: WinFsp creates it (a junction)
     and deletes it on unmount, and fails if it exists; libfuse mounts on a

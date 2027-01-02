@@ -2,6 +2,7 @@
 the menu shown for it, the URL, and starting/stopping Spinema with a fake process."""
 import json
 import logging
+import os
 import re
 import subprocess
 import sys
@@ -722,3 +723,106 @@ def test_log_window_closed_with_the_tray(tmp_path: Path) -> None:
     window.close()
     assert started[0].poll() is not None
     assert not window.visible
+
+
+# --- the Advanced options window (#284) ----------------------------------------
+
+def _spawn(started: list[FakeProcess]) -> Callable[..., FakeProcess]:
+    def popen(args: list[str], **kwargs: Any) -> FakeProcess:  # noqa: ANN401
+        process = FakeProcess(args, **kwargs)
+        started.append(process)
+        return process
+
+    return popen  # pyright: ignore[reportReturnType]
+
+
+def _options_window(tmp_path: Path, started: list[FakeProcess], lang: str = "it"
+                    ) -> tray_model.OptionsWindow:
+    return tray_model.OptionsWindow(lang, tmp_path / "options.txt",
+                                     errors=tmp_path / "options-window.log",
+                                     popen=_spawn(started))
+
+
+def test_options_window_gets_language_and_file(tmp_path: Path) -> None:
+    started: list[FakeProcess] = []
+    _options_window(tmp_path, started).show()
+    assert started[0].args[-3].endswith("options_window.py")
+    assert started[0].args[-2:] == ["it", str(tmp_path / "options.txt")]
+    assert started[0].kwargs["stdin"] == subprocess.PIPE
+
+
+def test_options_window_one_at_a_time_comes_to_the_front(tmp_path: Path) -> None:
+    """Asked again while open: the open one is replaced, so it comes to the front."""
+    started: list[FakeProcess] = []
+    window = _options_window(tmp_path, started)
+    window.show()
+    window.show()
+    assert started[0].poll() is not None             # the first one is gone
+    assert len(started) == 2
+    assert window.visible
+
+
+def test_options_window_closed_by_the_user_opens_again(tmp_path: Path) -> None:
+    started: list[FakeProcess] = []
+    window = _options_window(tmp_path, started)
+    window.show()
+    started[0].returncode = 0                       # the user closed it
+    window.show()
+    assert not started[0].terminated
+    assert len(started) == 2
+
+
+def test_options_window_ends_with_its_pipe_and_with_the_tray(tmp_path: Path) -> None:
+    started: list[FakeProcess] = []
+    window = _options_window(tmp_path, started)
+    window.show()
+    window.close()                                  # the tray closes its standard input
+    assert isinstance(started[0].stdin, FakeStdin)
+    assert started[0].stdin.closed
+    assert started[0].ends == []                    # it left by itself
+    assert not window.visible
+    window.show()
+    window.shut()                                   # the tray is quitting
+    window.show()
+    assert len(started) == 2                         # gone with the tray
+
+
+def test_options_window_errors_go_to_a_file(tmp_path: Path) -> None:
+    started: list[FakeProcess] = []
+    window = _options_window(tmp_path, started)
+    window.show()
+    assert started[0].kwargs["stderr"].name == str(tmp_path / "options-window.log")
+    window.close()
+    assert started[0].kwargs["stderr"].closed
+
+
+def test_read_and_write_the_options_file(tmp_path: Path) -> None:
+    """The module-level pair the window process uses too: the same file, the same
+    whole-file rename (Controller.options_text/write_options delegate to it)."""
+    path = tmp_path / "options.txt"
+    with path.open("w", encoding="utf-8", newline="") as f:
+        f.write("--heavy\r\n")
+    assert tray_model.read_options(path) == "--heavy\r\n"
+    tray_model.write_options(path, "--lookup\n")
+    assert tray_model.read_options(path) == "--lookup\n"
+    assert path.read_bytes() == b"--lookup\n"
+    assert tray_model.read_options(tmp_path / "missing.txt") == ""
+
+
+def test_options_file_that_cannot_be_read_is_none_not_empty(tmp_path: Path) -> None:
+    """#284 review: an existing file that cannot be read (bad encoding, no
+    permission) reads as None, not "": nobody may rewrite it over, or the
+    user's options would be lost with only the changed line saved."""
+    path = tmp_path / "options.txt"
+    path.write_bytes(b"--heavy\n\xff\xfe not utf-8\n")
+    assert tray_model.read_options(path) is None
+    assert _controller(tmp_path, []).options_text() is None
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0,
+                    reason="POSIX file modes, not as root")
+def test_options_file_without_permission_is_none(tmp_path: Path) -> None:
+    path = tmp_path / "options.txt"
+    path.write_text("--heavy\n", encoding="utf-8")
+    path.chmod(0)
+    assert tray_model.read_options(path) is None

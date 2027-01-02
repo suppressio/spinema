@@ -26,9 +26,10 @@ from urllib.parse import quote
 
 from status import HEARTBEAT, REPLACE_PAUSE, REPLACE_TRIES, SCHEMA, STOP_ON_EOF
 
-__all__ = ["STOP_ON_EOF", "Controller", "Drive", "Entry", "IconState", "LogWindow", "Status",
-           "current_drive", "eject_target", "icon_state", "language", "menu", "read_status",
-           "spinema_command", "texts", "thediscdb_url", "tooltip"]
+__all__ = ["STOP_ON_EOF", "Controller", "Drive", "Entry", "IconState", "LogWindow", "OptionsWindow",
+           "Status", "Window", "current_drive", "eject_target", "icon_state", "language", "menu",
+           "read_options", "read_status", "spinema_command", "texts", "thediscdb_url", "tooltip",
+           "write_options"]
 
 log = logging.getLogger("spinema-tray")
 
@@ -67,6 +68,28 @@ TEXTS: dict[str, dict[str, str]] = {
         "opt_light": "Light copies", "opt_heavy": "Heavy copies",
         "hide_output": "Hide output", "log_title": "output",
         "quit": "Quit",
+        "adv_title": "advanced options",
+        "adv_video": "Video", "adv_encoder": "Encoder",
+        "adv_encoder_hint": "auto tries the graphics card, then falls back to x264 on the CPU",
+        "adv_sub_depth": "3D subtitle depth",
+        "adv_sub_depth_hint": "pixels; higher = closer to you, 0 = on the screen",
+        "adv_loader": "Loading animation", "adv_loader_3d": "Animation for 3D movies",
+        "adv_network": "Network and folders", "adv_http_port": "DLNA/HTTP port",
+        "adv_mount": "Disks folder", "adv_log": "Log", "adv_program_log": "Program log",
+        "adv_log_file": "Pipeline log",
+        "adv_debug": "Also record every jump (debug)",
+        "adv_browse": "Browse…", "adv_save": "Save", "adv_cancel": "Cancel",
+        "adv_defaults": "Defaults",
+        "adv_err_comment": "A value cannot contain ' #': Spinema would read it as a comment.",
+        "adv_err_empty": "The path cannot be empty.",
+        "adv_err_tilde": "'~' is expanded only in the loading animation: give the whole path.",
+        "adv_err_encoder": "Choose one of the list.",
+        "adv_err_port": "The port must be a number from 1 to 65535.",
+        "adv_err_depth": "The depth must be a whole number from 0 to 999.",
+        "adv_err_loader": "No such file, nor a shipped animation.",
+        "adv_err_mount": "This folder is there already: give a new one, Spinema creates it.",
+        "adv_err_read": "The options file cannot be read: it is left as it is, nothing is saved.",
+        "adv_err_write": "Cannot save: {}",
     },
     "it": {
         "not_running": "Spinema non è avviato", "no_disc": "Nessun disco",
@@ -88,6 +111,28 @@ TEXTS: dict[str, dict[str, str]] = {
         "opt_light": "Copie Light", "opt_heavy": "Copie Heavy",
         "hide_output": "Nascondi output", "log_title": "output",
         "quit": "Esci",
+        "adv_title": "opzioni avanzate",
+        "adv_video": "Video", "adv_encoder": "Encoder",
+        "adv_encoder_hint": "auto prova la scheda video, poi passa a x264 sul processore",
+        "adv_sub_depth": "Profondità sottotitoli 3D",
+        "adv_sub_depth_hint": "pixel; più alto = più vicino a te, 0 = sullo schermo",
+        "adv_loader": "Animazione di caricamento", "adv_loader_3d": "Animazione per i film 3D",
+        "adv_network": "Rete e cartelle", "adv_http_port": "Porta DLNA/HTTP",
+        "adv_mount": "Cartella dei dischi", "adv_log": "Log",
+        "adv_program_log": "Log del programma", "adv_log_file": "Log della pipeline",
+        "adv_debug": "Registra anche ogni salto (debug)",
+        "adv_browse": "Sfoglia…", "adv_save": "Salva", "adv_cancel": "Annulla",
+        "adv_defaults": "Valori predefiniti",
+        "adv_err_comment": "Un valore non può contenere ' #': Spinema lo leggerebbe come commento.",
+        "adv_err_empty": "Il percorso non può essere vuoto.",
+        "adv_err_tilde": "'~' si espande solo nell'animazione di caricamento: percorso intero.",
+        "adv_err_encoder": "Scegline uno dalla lista.",
+        "adv_err_port": "La porta deve essere un numero da 1 a 65535.",
+        "adv_err_depth": "La profondità deve essere un numero intero da 0 a 999.",
+        "adv_err_loader": "Nessun file del genere, né un'animazione tra quelle fornite.",
+        "adv_err_mount": "Questa cartella esiste già: indicane una nuova, la crea Spinema.",
+        "adv_err_read": "Il file delle opzioni non può essere letto: resta com'è, non salvo nulla.",
+        "adv_err_write": "Non posso salvare: {}",
     },
 }
 
@@ -318,6 +363,45 @@ def _append_to_program_log(path: Path, message: str) -> None:
         log.warning("cannot write the log file %s: %s", path, e)
 
 
+def read_options(path: Path) -> str | None:
+    """The options file now; "" when it is missing, None when it exists but
+    cannot be read (permissions, bad encoding): then nobody may write over it —
+    a Save that rewrote the file would lose every option in it (#284 review)."""
+    try:
+        with path.open(encoding="utf-8", newline="") as f:  # line ends kept
+            return f.read()
+    except FileNotFoundError:
+        return ""
+    except (OSError, ValueError):
+        return None
+
+
+def write_options(path: Path, text: str) -> None:
+    """The options file changed; line ends written as given (a Windows file
+    keeps its CRLF, a Linux one its LF). Written whole to a temporary file
+    renamed over the old one: a Spinema starting meanwhile reads either the
+    old file or the new one, never half of it. The tray's menu and the
+    Advanced options window (#284) both write through here."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".options-", suffix=".tmp", dir=path.parent)
+    try:
+        with contextlib.suppress(OSError):  # mkstemp's 0600 would replace the file's own mode
+            os.chmod(tmp, stat.S_IMODE(path.stat().st_mode))
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        for attempt in range(REPLACE_TRIES):
+            try:
+                os.replace(tmp, path)
+            except PermissionError:    # Windows: a reader has it open right now
+                if attempt == REPLACE_TRIES - 1:
+                    raise
+                time.sleep(REPLACE_PAUSE)
+            else:
+                return
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
 class Controller:
     """Starts Spinema as a child (`spinema @<options file>`), stops and restarts it."""
 
@@ -356,37 +440,14 @@ class Controller:
             self.options.parent.mkdir(parents=True, exist_ok=True)
             self.options.write_text(OPTIONS_TEMPLATE, encoding="utf-8")
 
-    def options_text(self) -> str:
-        """The options file now; empty when it is missing or unreadable."""
-        try:
-            with self.options.open(encoding="utf-8", newline="") as f:  # line ends kept
-                return f.read()
-        except (OSError, ValueError):
-            return ""
+    def options_text(self) -> str | None:
+        """The options file now; None when it exists but cannot be read: the
+        menu then leaves it as it is instead of rewriting it (#284 review)."""
+        return read_options(self.options)
 
     def write_options(self, text: str) -> None:
-        """The Options menu's change; line ends written as given (a Windows file
-        keeps its CRLF, a Linux one its LF). Written whole to a temporary file
-        renamed over the old one: a Spinema starting meanwhile reads either the
-        old file or the new one, never half of it."""
-        self.options.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".options-", suffix=".tmp", dir=self.options.parent)
-        try:
-            with contextlib.suppress(OSError):  # mkstemp's 0600 would replace the file's own mode
-                os.chmod(tmp, stat.S_IMODE(self.options.stat().st_mode))
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-                f.write(text)
-            for attempt in range(REPLACE_TRIES):
-                try:
-                    os.replace(tmp, self.options)
-                except PermissionError:    # Windows: a reader has it open right now
-                    if attempt == REPLACE_TRIES - 1:
-                        raise
-                    time.sleep(REPLACE_PAUSE)
-                else:
-                    return
-        finally:
-            Path(tmp).unlink(missing_ok=True)
+        """The Options menu's change; the same write the window does (#284)."""
+        write_options(self.options, text)
 
     def start(self, check_status: bool = True) -> None:
         """check_status: not when another Spinema is running (started by hand)."""
@@ -446,15 +507,14 @@ class Controller:
             self.start(check_status=False)
 
 
-class LogWindow:
-    """The "Show output" window (log_window.py, #252), a process of its own:
-    tkinter and pystray each want their process's main thread. Like Spinema it
-    ends when its standard input closes, so it goes with a tray that dies."""
+class Window:
+    """A tray window as a process of its own (log_window.py #252, options_window.py
+    #284): tkinter and pystray each want their process's main thread. Like Spinema
+    it ends when its standard input closes, so it goes with a tray that dies."""
 
-    def __init__(self, log: Path, title: str, errors: Path,
+    def __init__(self, script: str, args: Sequence[str], errors: Path,
                  popen: Callable[..., Process]) -> None:
-        self._command = [sys.executable, str(Path(__file__).with_name("log_window.py")),
-                         str(log), title]
+        self._command = [sys.executable, str(Path(__file__).with_name(script)), *args]
         self.errors = errors
         self._popen = popen
         self._process: Process | None = None
@@ -505,3 +565,20 @@ class LogWindow:
         if self._errors is not None:
             self._errors.close()
             self._errors = None
+
+
+class LogWindow(Window):
+    """The "Show output" window (log_window.py, #252)."""
+
+    def __init__(self, log: Path, title: str, errors: Path,
+                 popen: Callable[..., Process]) -> None:
+        super().__init__("log_window.py", [str(log), title], errors, popen)
+
+
+class OptionsWindow(Window):
+    """The "Advanced options..." window (options_window.py, #284): the language and
+    the options file come as its arguments, as log_window.py gets its title."""
+
+    def __init__(self, lang: str, options: Path, errors: Path,
+                 popen: Callable[..., Process]) -> None:
+        super().__init__("options_window.py", [lang, str(options)], errors, popen)

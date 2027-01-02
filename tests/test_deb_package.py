@@ -60,6 +60,9 @@ def test_tray_is_shipped_but_its_modules_stay_optional() -> None:
     # autostart is opt-in: the user copies this launcher into ~/.config/autostart
     assert "Exec=spinema-tray" in desktop
     assert "Icon=/opt/spinema/icons/spinema.png" in desktop
+    # GNOME on Wayland takes a window's icon from its launcher's WM class (#284):
+    # the tray's windows are className "Spinema"
+    assert "StartupWMClass=Spinema" in desktop
 
 
 def test_src_imports_only_stdlib_and_own_modules() -> None:

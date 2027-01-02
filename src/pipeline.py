@@ -13,7 +13,7 @@ import subprocess
 import threading
 from dataclasses import dataclass
 
-from osplatform import APPLE_SILICON, MACOS
+from osplatform import APPLE_SILICON, MACOS, WINDOWS
 from sources import Source
 
 log = logging.getLogger("bd3d_fs")
@@ -139,6 +139,15 @@ def auto_encoders() -> list[str]:
     if MACOS:
         return ["x264"]
     return ["nvenc", "vaapi", "x264"]
+
+
+def encoder_choices() -> tuple[str, ...]:
+    """The --encoder values this system can have — what the tray's window offers
+    (#284): pick_encoder stops at start on the others. videotoolbox only on
+    macOS; no VAAPI off Linux (Windows has no VA stack); no NVENC on macOS."""
+    if MACOS:
+        return ("auto", "x264", "videotoolbox")
+    return ("auto", "nvenc", "x264") if WINDOWS else ("auto", "nvenc", "vaapi", "x264")
 
 
 def pick_encoder(requested: str = "auto") -> tuple[str, str]:
