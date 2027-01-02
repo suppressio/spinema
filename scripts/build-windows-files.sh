@@ -107,7 +107,7 @@ mkdir -p "$work/tk"
 cabextract -q -L -d "$work/tk" "$installer"
 tk_msi=
 for msi in "$work"/tk/a*; do
-    if msiinfo export "$msi" Property | grep -q '^ProductName.*Tcl/Tk Support'; then tk_msi=$msi; break; fi
+    if grep -q '^ProductName.*Tcl/Tk Support' <<<"$(msiinfo export "$msi" Property)"; then tk_msi=$msi; break; fi
 done
 [ -n "$tk_msi" ] || { echo "The Tcl/Tk MSI was not found in $installer" >&2; exit 1; }
 msiextract -C "$work/tk" "$tk_msi" >/dev/null
@@ -119,7 +119,7 @@ install -m 644 "$work"/tk/DLLs/_tkinter.pyd "$work"/tk/DLLs/tcl90.dll \
     "$work"/tk/DLLs/tcl9tk90.dll "$work"/tk/DLLs/libtommath.dll "$work"/tk/DLLs/zlib1.dll "$OUT/python/"
 install -D -m 644 -t "$OUT/python/Lib/tkinter" "$work"/tk/Lib/tkinter/*.py
 install -d "$OUT/tcl"
-cp -r "$work/tk/tcl/tk9.0" "$OUT/tcl/"
+cp -R "$work/tk/tcl/tk9.0" "$OUT/tcl/"
 
 echo "pystray, Pillow, six"
 # pure unpacking into Lib, on the ._pth: no pip, no site-packages
@@ -149,7 +149,7 @@ while read -r name sha; do
 done < "$REPO_DIR/scripts/windows/msys2-packages.txt"
 python3 "$REPO_DIR/scripts/windows/pe_imports.py" --closure "$work/msys2/ucrt64/bin" "${MSYS2_ROOTS[@]}" \
     | while read -r dll; do install -m 644 "$dll" "$OUT/dll/"; done
-cp -r "$work/msys2/ucrt64/share/licenses/." "$OUT/licenses/"
+cp -R "$work/msys2/ucrt64/share/licenses/." "$OUT/licenses/"
 # some packages keep their licence with the docs only (libbdplus)
 for copying in "$work"/msys2/ucrt64/share/doc/*/COPYING*; do
     package=$(basename "$(dirname "$copying")")

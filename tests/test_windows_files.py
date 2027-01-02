@@ -94,7 +94,7 @@ def test_tkinter_comes_from_pythons_own_installer() -> None:
     for file in ("_tkinter.pyd", "tcl90.dll", "tcl9tk90.dll", "libtommath.dll", "zlib1.dll"):
         assert file in BUILD, file
     assert "Lib/tkinter" in BUILD and '"$OUT/tcl"' in BUILD
-    assert 'cp -r "$work/tk/tcl/tk9.0" "$OUT/tcl/"' in BUILD     # not the .lib, zip and nmake files
+    assert 'cp -R "$work/tk/tcl/tk9.0" "$OUT/tcl/"' in BUILD     # not the .lib, zip and nmake files
 
 
 def test_tray_modules_are_pinned_wheels_for_this_python() -> None:

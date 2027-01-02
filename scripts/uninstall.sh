@@ -26,7 +26,7 @@ fi
 # package listed with its files gone (#190), so apt removes it instead
 # the password mode's users (spinema-share), unless the .deb's share uses them
 if ! dpkg -s spinema >/dev/null 2>&1; then
-    if command -v pdbedit >/dev/null && sudo pdbedit -L 2>/dev/null | cut -d: -f1 | grep -qx spinema; then
+    if command -v pdbedit >/dev/null && grep -q "^spinema:" <<<"$(sudo pdbedit -L 2>/dev/null)"; then
         sudo smbpasswd -x spinema >/dev/null
     fi
     if getent passwd spinema >/dev/null; then sudo userdel spinema; fi

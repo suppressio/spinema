@@ -64,29 +64,31 @@ OLD
 }
 
 if [ "$mode" = recommends ]; then
-    testparm -s | grep -q '^\[Spinema\]$'
+    conf=$(testparm -s)
+    grep -q '^\[Spinema\]$' <<<"$conf"
     old_share
     dpkg-reconfigure spinema
     dpkg-reconfigure spinema
     test ! -e /srv/bd3d
-    testparm -s | grep -q '^\[Spinema\]$'
-    if testparm -s | grep -q '^\[Disks\]$'; then echo "old [Disks] share left" >&2; exit 1; fi
+    conf=$(testparm -s)
+    grep -q '^\[Spinema\]$' <<<"$conf"
+    if grep -q '^\[Disks\]$' <<<"$conf"; then echo "old [Disks] share left" >&2; exit 1; fi
     [ "$(grep -cxF '# >>> spinema >>>' /etc/samba/smb.conf)" = 1 ]
-    testparm -s --section-name Spinema --parameter-name path | grep -qx /srv/spinema
+    grep -qx /srv/spinema <<<"$(testparm -s --section-name Spinema --parameter-name path)"
     # share access (#235): guest by default, password kept across a reconfigure
     [ "$(spinema-share status)" = guest ]
     echo test-password | spinema-share password
     dpkg-reconfigure spinema
     [ "$(spinema-share status)" = password ]
-    testparm -s --section-name Spinema --parameter-name 'valid users' | grep -qx spinema
+    grep -qx spinema <<<"$(testparm -s --section-name Spinema --parameter-name 'valid users')"
     [ "$(grep -cxF '# >>> spinema >>>' /etc/samba/smb.conf)" = 1 ]
-    pdbedit -L | grep -q '^spinema:'
+    grep -q '^spinema:' <<<"$(pdbedit -L)"
     # the Samba user gone (Samba reinstalled): the share stays closed, never guest
     smbpasswd -x spinema
     dpkg-reconfigure spinema
     [ "$(spinema-share status)" = password ]
     spinema-share guest
-    if pdbedit -L | grep -q '^spinema:'; then echo "Samba user left in guest mode" >&2; exit 1; fi
+    if grep -q '^spinema:' <<<"$(pdbedit -L)"; then echo "Samba user left in guest mode" >&2; exit 1; fi
     echo test-password | spinema-share password
     grep -qxF user_allow_other /etc/fuse.conf
     # loads libfuse3 through mfusepy and builds the adapter, without mounting
