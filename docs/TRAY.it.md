@@ -87,7 +87,7 @@ paio di secondi.
 | Lingue audio | `--audio-lang` |
 | Sottotitoli | `--subs` |
 | Copie Light, Copie Heavy | `--light` / `--no-light`, `--heavy` |
-| Opzioni avanzate... | apre `options.txt` |
+| Opzioni avanzate... | apre la finestra delle opzioni avanzate (sotto) |
 
 Gli elenchi delle lingue sono corti apposta: "Tutte" ("Tutti" e "Nessuno" per i
 sottotitoli), la lingua del sistema, l'inglese, le lingue già scelte e tutte le
@@ -105,18 +105,29 @@ riavviare: il prossimo avvio legge il file.
 
 ## Il file delle opzioni e i log
 
-"Opzioni avanzate..." apre `options.txt`, nella cartella delle impostazioni
-dell'utente (`~/.config/spinema/` su Linux, `%APPDATA%\spinema\` su Windows).
-Contiene opzioni di Spinema, una per riga: quelle del menu e le altre, come
-`--http-port` o `--encoder`. I commenti (`#`) e le opzioni che il menu non
-gestisce restano come sono; un'opzione riportata al suo valore predefinito dal
-menu viene tolta, insieme a un commento sulla sua riga. `--lookup` è presente
-per impostazione predefinita. Una riga che Spinema rifiuta gli impedisce di
-partire: il motivo è in `spinema-console.log`, accanto al log di Spinema
-(`~/.local/state/spinema/` su Linux, `%LOCALAPPDATA%\spinema\` su Windows).
+"Opzioni avanzate..." apre una finestra con le opzioni che non rientrano nel
+menu: encoder (`--encoder`), profondità dei sottotitoli 3D (`--sub-depth`),
+animazioni di caricamento (`--loader`, `--loader-3d`), porta DLNA/HTTP
+(`--http-port`), cartella dei dischi (`--mount`), log (`--log`, `--log-file`,
+`--debug`). Che cosa fa ognuna è in [OPTIONS.it.md](OPTIONS.it.md).
 
-"Mostra output" apre una piccola finestra con il log di Spinema, gli stessi
-file che apriresti a mano. Chiuderla lo nasconde soltanto.
+Un valore sbagliato viene segnalato in fondo alla finestra, con il nome del
+campo, e finché c'è non si può salvare.
+
+Menu e finestra scrivono lo stesso file, `options.txt`, nella cartella delle
+impostazioni dell'utente (`~/.config/spinema/` su Linux, `%APPDATA%\spinema\`
+su Windows): un'opzione per riga. Cambiano solo le righe delle opzioni
+modificate; i commenti (`#`) e le altre opzioni restano come sono. Un'opzione
+riportata al suo valore predefinito viene tolta, insieme a un commento sulla sua
+riga. `--lookup` è presente per impostazione predefinita.
+
+Il file si può anche modificare a mano. Una riga che Spinema rifiuta gli
+impedisce di partire: il motivo è in `spinema-console.log`, accanto al log di
+Spinema (`~/.local/state/spinema/` su Linux, `%LOCALAPPDATA%\spinema\` su
+Windows). Se riguarda un'opzione della finestra, si corregge anche da lì.
+
+"Mostra output" apre una piccola finestra scura con il log di Spinema, gli
+stessi file che apriresti a mano. Chiuderla lo nasconde soltanto.
 
 ## Contribuire un disco a TheDiscDB
 

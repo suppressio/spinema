@@ -12,7 +12,6 @@ import logging
 import subprocess
 import threading
 import webbrowser
-from pathlib import Path
 from typing import Any
 
 import osplatform
@@ -23,6 +22,7 @@ from tray_model import (
     Controller,
     Entry,
     LogWindow,
+    OptionsWindow,
     Status,
     bin_first_on_path,
     current_drive,
@@ -43,18 +43,10 @@ POLL = 2.0          # seconds between two reads of the status file
 OPTIONS_FILE = "options.txt"
 
 
-def open_file(path: Path) -> None:
-    """In the user's default editor."""
-    if osplatform.WINDOWS:
-        import os  # noqa: PLC0415  os.startfile exists on Windows only
-        getattr(os, "startfile")(str(path))  # noqa: B009  hidden from pyright off Windows
-    else:
-        subprocess.Popen(["xdg-open", str(path)])
-
-
 class Tray:
     def __init__(self) -> None:
-        self.t = texts(language(locale.getlocale()[0]))
+        self.lang = language(locale.getlocale()[0])
+        self.t = texts(self.lang)
         self.status_path = osplatform.default_program_log().parent / FILE_NAME
         self.controller = Controller(
             options=osplatform.default_config_dir() / OPTIONS_FILE,
@@ -65,6 +57,10 @@ class Tray:
         self.window = LogWindow(
             osplatform.default_program_log(), f"Spinema - {self.t['log_title']}",
             errors=osplatform.default_program_log().parent / "log-window.log",
+            popen=subprocess.Popen)
+        self.advanced = OptionsWindow(
+            self.lang, self.controller.options,
+            errors=osplatform.default_program_log().parent / "options-window.log",
             popen=subprocess.Popen)
         self.status = self.read()
         self.owned = False
@@ -94,7 +90,7 @@ class Tray:
         """Rebuilt by pystray on every update_menu()."""
         drive = current_drive(self.status)
         options = tray_options.options_menu(
-            tray_options.parse(self.options_text), self.t, self.system, self.seen,
+            tray_options.parse(self.options_text or ""), self.t, self.system, self.seen,
             drive.audio_langs if drive else (), drive.sub_langs if drive else ())
         return [self.item(entry) for entry in
                 menu(self.status, self.controller.owned, self.t, self.drives,
@@ -143,6 +139,11 @@ class Tray:
         """An Options menu entry: its line rewritten in the options file."""
         self.controller.ensure_options()
         text = self.controller.options_text()
+        if text is None:
+            # the file exists but cannot be read: rewriting it would lose every
+            # option in it, so it is left as it is (#284 review)
+            log.warning("cannot read %s: leaving it as it is", self.controller.options)
+            return
         new = tray_options.update(text, tray_options.apply(tray_options.parse(text), key))
         if new != text:
             try:
@@ -162,7 +163,7 @@ class Tray:
         # drive on a laptop) is what Eject opens while Spinema is stopped (#321)
         drives = tuple(osplatform.list_drives())
         started = self.controller.started_with
-        pending = owned and started is not None and tray_options.pending(started, text)
+        pending = owned and started is not None and tray_options.pending(started, text or "")
         if (status, owned, shown, stuck, text, pending, drives) == \
                 (self.status, self.owned, self.shown, self.stuck, self.options_text,
                  self.pending, self.drives):
@@ -220,13 +221,15 @@ class Tray:
             webbrowser.open(thediscdb_url(drive.content_hash))
 
     def options(self) -> None:
+        """#284: the Advanced options window (options_window.py), one at a time."""
         self.controller.ensure_options()
-        open_file(self.controller.options)
+        self.advanced.show()
 
     def quit(self) -> None:
         def run() -> None:
             self.done.set()
             self.window.shut()
+            self.advanced.shut()
             self.controller.stop()
             self.icon.stop()
         threading.Thread(target=run, daemon=True).start()

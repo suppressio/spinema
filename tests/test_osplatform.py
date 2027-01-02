@@ -1191,3 +1191,59 @@ def test_stage_output_on_windows_turns_einval_into_broken_pipe() -> None:
     assert exc.value.errno == errno.EACCES and not isinstance(exc.value, BrokenPipeError)
     with pytest.raises(OSError, match="Permission denied"):
         out.flush()
+
+
+# --- the desktop's dark mode (#284) -------------------------------------------
+
+def test_portal_color_scheme_asks_the_xdg_portal(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **kwargs: Any) -> SimpleNamespace:  # noqa: ANN401
+        calls.append(cmd)
+        assert cmd[:2] == ["gdbus", "call"]
+        assert "color-scheme" in cmd
+        return SimpleNamespace(stdout="(uint32 1,)")
+
+    fake = SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired)
+    monkeypatch.setattr(osplatform, "subprocess", fake)
+    assert osplatform._portal_color_scheme() == "(uint32 1,)"
+    assert len(calls) == 1
+
+
+def test_portal_color_scheme_failure_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_gdbus(cmd: list[str], **kwargs: Any) -> SimpleNamespace:  # noqa: ANN401
+        raise OSError("no gdbus")
+
+    def too_slow(cmd: list[str], **kwargs: Any) -> SimpleNamespace:  # noqa: ANN401
+        raise subprocess.TimeoutExpired(cmd, 2)
+
+    fake = SimpleNamespace(run=no_gdbus, TimeoutExpired=subprocess.TimeoutExpired)
+    monkeypatch.setattr(osplatform, "subprocess", fake)
+    assert osplatform._portal_color_scheme() == ""
+    fake = SimpleNamespace(run=too_slow, TimeoutExpired=subprocess.TimeoutExpired)
+    monkeypatch.setattr(osplatform, "subprocess", fake)
+    assert osplatform._portal_color_scheme() == ""
+
+
+def test_desktop_dark_when_the_portal_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(osplatform, "LINUX", True)
+    monkeypatch.setattr(osplatform, "_portal_color_scheme", lambda: "(uint32 1,)")
+    assert osplatform.desktop_dark() is True
+    monkeypatch.setattr(osplatform, "_portal_color_scheme", lambda: "(uint32 0,)")
+    assert osplatform.desktop_dark() is False
+
+
+def test_desktop_dark_any_failure_or_timeout_is_light(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(osplatform, "LINUX", True)
+    monkeypatch.setattr(osplatform, "_portal_color_scheme", lambda: "")
+    assert osplatform.desktop_dark() is False
+
+
+def test_desktop_dark_not_asked_off_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows (and macOS) keep the native look: the portal is not asked there."""
+    def boom() -> str:
+        raise AssertionError("asked on a non-Linux system")
+
+    monkeypatch.setattr(osplatform, "LINUX", False)
+    monkeypatch.setattr(osplatform, "_portal_color_scheme", boom)
+    assert osplatform.desktop_dark() is False

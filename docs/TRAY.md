@@ -85,7 +85,7 @@ of seconds.
 | Audio languages | `--audio-lang` |
 | Subtitles | `--subs` |
 | Light copies, Heavy copies | `--light` / `--no-light`, `--heavy` |
-| Advanced options... | opens `options.txt` |
+| Advanced options... | opens the advanced options window (below) |
 
 The language lists are short on purpose: "All" (and "None" for subtitles), the
 system's language, English, the languages already chosen, and every language of
@@ -103,18 +103,29 @@ to restart: the next start reads the file.
 
 ## The options file and the logs
 
-"Advanced options..." opens `options.txt`, in the user's settings folder
-(`~/.config/spinema/` on Linux, `%APPDATA%\spinema\` on Windows). It holds
-Spinema options, one per line: the menu's ones and the rest, such as
-`--http-port` or `--encoder`. Comments (`#`) and the options the menu does not
-handle stay as they are; an option set back to its default from the menu is
-removed, together with a comment on its line. `--lookup` is there by default.
-A line Spinema refuses keeps it from starting: the reason is in
-`spinema-console.log`, next to Spinema's own log (`~/.local/state/spinema/` on
-Linux, `%LOCALAPPDATA%\spinema\` on Windows).
+"Advanced options..." opens a window with the options that do not fit the menu:
+encoder (`--encoder`), 3D subtitle depth (`--sub-depth`), loading animations
+(`--loader`, `--loader-3d`), DLNA/HTTP port (`--http-port`), disks folder
+(`--mount`), logs (`--log`, `--log-file`, `--debug`). What each one does is in
+[OPTIONS.md](OPTIONS.md).
 
-"Show output" opens a small window with Spinema's log, the same files a person
-would open by hand. Closing the window only hides it.
+A wrong value is reported at the bottom of the window, with the name of its
+field, and nothing can be saved until it is corrected.
+
+The menu and the window write the same file, `options.txt`, in the user's
+settings folder (`~/.config/spinema/` on Linux, `%APPDATA%\spinema\` on
+Windows): one option per line. Only the lines of the options you change are
+rewritten; comments (`#`) and the other options stay as they are. An option set
+back to its default is removed, together with a comment on its line. `--lookup`
+is there by default.
+
+The file can also be edited by hand. A line Spinema refuses keeps it from
+starting: the reason is in `spinema-console.log`, next to Spinema's own log
+(`~/.local/state/spinema/` on Linux, `%LOCALAPPDATA%\spinema\` on Windows). If
+it is about one of the window's options, it can be corrected there too.
+
+"Show output" opens a small dark window with Spinema's log, the same files a
+person would open by hand. Closing the window only hides it.
 
 ## Contributing a disc to TheDiscDB
 

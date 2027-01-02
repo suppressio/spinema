@@ -7,3 +7,4 @@ Exec=spinema-tray
 Icon=/opt/spinema/icons/spinema.png
 Terminal=false
 Categories=AudioVideo;Video;
+StartupWMClass=Spinema

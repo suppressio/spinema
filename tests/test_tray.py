@@ -149,3 +149,48 @@ def test_refresh_tells_when_spinema_is_stuck_and_when_it_exits(
     assert icon.menu_updates == 2
     t.refresh()                                      # nothing changed: no rebuild
     assert icon.menu_updates == 2
+
+
+def test_the_advanced_options_entry_opens_the_window(tmp_path: Path) -> None:
+    """#284: "Advanced options..." opens the window, not the file in an editor."""
+    calls: list[str] = []
+
+    class _Controller:
+        options = tmp_path / "options.txt"
+
+        def ensure_options(self) -> None:
+            calls.append("ensure")
+
+    class _Window:
+        def show(self) -> None:
+            calls.append("show")
+
+    t = tray.Tray.__new__(tray.Tray)
+    t.controller, t.advanced = _Controller(), _Window()  # type: ignore[assignment]
+    t.options()
+    assert calls == ["ensure", "show"]
+    assert not hasattr(tray, "open_file")           # nothing opens the file by hand anymore
+
+
+def test_choose_does_not_write_over_an_options_file_it_cannot_read(tmp_path: Path) -> None:
+    """#284 review, the menu's fault since #275: the file exists but cannot be
+    read (None): the entry does not rewrite it with only the changed line,
+    losing the user's options."""
+    written: list[str] = []
+
+    class _Controller:
+        options = tmp_path / "options.txt"
+
+        def ensure_options(self) -> None:
+            pass
+
+        def options_text(self) -> str | None:
+            return None                          # unreadable: bad encoding, no permission
+
+        def write_options(self, text: str) -> None:
+            written.append(text)
+
+    t = tray.Tray.__new__(tray.Tray)
+    t.controller = _Controller()                  # type: ignore[assignment]
+    t.choose("opt:lookup")
+    assert written == []

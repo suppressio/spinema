@@ -382,3 +382,19 @@ def test_forced_videotoolbox_elsewhere_stops(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(pipeline.subprocess, "run", _runner({"h264_videotoolbox": True}))
     with pytest.raises(SystemExit, match="videotoolbox: only on macOS"):
         pick_encoder("videotoolbox")
+
+
+@pytest.mark.parametrize(("macos", "windows", "expected"), [
+    (False, False, ("auto", "nvenc", "vaapi", "x264")),
+    (False, True, ("auto", "nvenc", "x264")),       # no VAAPI stack on Windows
+    (True, False, ("auto", "x264", "videotoolbox")),  # no nvenc/vaapi on macOS
+])
+def test_encoder_choices_are_what_this_system_can_have(
+        monkeypatch: pytest.MonkeyPatch, macos: bool, windows: bool,
+        expected: tuple[str, ...]) -> None:
+    """#284: the tray's window offers only the --encoder values pick_encoder can
+    deliver on this system; the parser's list is the superset they come from."""
+    monkeypatch.setattr(pipeline, "MACOS", macos)
+    monkeypatch.setattr(pipeline, "WINDOWS", windows)
+    assert pipeline.encoder_choices() == expected
+    assert set(pipeline.encoder_choices()) <= {"auto", *pipeline.ENCODERS}
