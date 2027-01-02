@@ -238,7 +238,7 @@ SHARE
 fi
 
 # Firewall: only suggest, never open ports on our own
-if command -v ufw >/dev/null && sudo ufw status | grep -q "Status: active"; then
+if command -v ufw >/dev/null && grep -q "Status: active" <<<"$(sudo ufw status)"; then
     lan=$(ip -o -f inet addr show scope global | awk '{print $4; exit}')
     net=$(python3 -c "import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)" "$lan")
     printf '\nufw is active. To let devices on your LAN reach the share:\n'
